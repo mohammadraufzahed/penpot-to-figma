@@ -114,11 +114,11 @@ export async function importDocument(
       };
 
       // Import root shape (or all top-level shapes if no root).
-      const importedRoots: SceneNode[] = [];
+      const importedRoots: Array<{ node: SceneNode; shape: PenpotShape }> = [];
       if (rootShape) {
         const node = await withContext(`importing root shape "${rootShape.name ?? rootShape.id}"`, () => createNodeForShape(rootShape, ctx, targetParent));
         if (node) {
-          importedRoots.push(node);
+          importedRoots.push({ node, shape: rootShape });
           stats.nodes++;
           if (node.type === 'TEXT') stats.textNodes++;
           nodeIdByShapeId.set(rootShape.id, node.id);
@@ -130,7 +130,7 @@ export async function importDocument(
           if (shape.parentId) continue;
           const node = await withContext(`importing shape "${shape.name ?? shape.id}"`, () => createNodeForShape(shape, ctx, targetParent));
           if (node) {
-            importedRoots.push(node);
+            importedRoots.push({ node, shape });
             stats.nodes++;
             if (node.type === 'TEXT') stats.textNodes++;
             nodeIdByShapeId.set(shape.id, node.id);
@@ -141,7 +141,7 @@ export async function importDocument(
 
       // Import children recursively for root shapes.
       for (const root of importedRoots) {
-        await withContext(`importing children of "${root.name ?? root.id}"`, () => importChildren(root, pageShapes, ctx, stats, nodeIdByShapeId, nodeByShapeId));
+        await withContext(`importing children of "${root.node.name ?? root.node.id}"`, () => importChildren(root.node, root.shape, pageShapes, ctx, stats, nodeIdByShapeId, nodeByShapeId));
       }
 
       // Components for this page.
@@ -186,16 +186,14 @@ export async function importDocument(
 
 async function importChildren(
   parentNode: SceneNode,
+  parentShape: PenpotShape,
   pageShapes: Map<string, PenpotShape>,
   ctx: ShapeContext,
   stats: ImportStats,
   nodeIdByShapeId: Map<string, string>,
   nodeByShapeId: Map<string, SceneNode>
 ): Promise<void> {
-  // Find children of this node. Penpot shapes reference parent via parentId;
-  // the root frame's children are in its `shapes` array.
-  const parentShape = [...pageShapes.values()].find(s => nodeByShapeId.get(s.id) === parentNode);
-  const childIds = parentShape?.shapes ?? [];
+  const childIds = parentShape.shapes ?? [];
 
   for (const childId of childIds) {
     const child = pageShapes.get(childId);
@@ -206,7 +204,7 @@ async function importChildren(
     if (node.type === 'TEXT') stats.textNodes++;
     nodeIdByShapeId.set(child.id, node.id);
     nodeByShapeId.set(child.id, node);
-    await importChildren(node, pageShapes, ctx, stats, nodeIdByShapeId, nodeByShapeId);
+    await importChildren(node, child, pageShapes, ctx, stats, nodeIdByShapeId, nodeByShapeId);
   }
 }
 

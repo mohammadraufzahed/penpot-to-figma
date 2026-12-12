@@ -1,6 +1,6 @@
 import { parsePenpotFile } from '../shared/parser';
 import { serializePenpotDocument } from '../shared/transfer';
-import type { PenpotDocument } from '../shared/penpot';
+import type { PenpotDocument, PenpotMediaEntry } from '../shared/penpot';
 import type { ImportOptions, SandboxToUIMessage } from '../shared/messages';
 
 const dropzone = document.getElementById('dropzone') as HTMLLabelElement;
@@ -129,7 +129,7 @@ async function handleFile(file: File): Promise<void> {
     importBtn.disabled = false;
     const fileCount = doc.files.length;
     const pageCount = doc.files.reduce((sum, f) => sum + f.pages.length, 0);
-    const mediaCount = doc.media.size;
+    const mediaCount = new Set(Array.from(doc.media.values(), entry => entry.bytes)).size;
     setStatus(`Ready: ${fileCount} file(s), ${pageCount} page(s), ${mediaCount} media item(s)`);
     setProgress(0);
   } catch (err) {
@@ -141,24 +141,41 @@ async function handleFile(file: File): Promise<void> {
 
 /** Figma createImage doesn't support WebP; convert to PNG via canvas in the UI iframe. */
 async function convertWebpImages(doc: PenpotDocument): Promise<void> {
+  const groups = new Map<Uint8Array, PenpotMediaEntry[]>();
   for (const entry of doc.media.values()) {
     if (entry.contentType !== 'image/webp') continue;
-    try {
-      const blob = new Blob([entry.bytes as unknown as BlobPart], { type: 'image/webp' });
-      const bitmap = await createImageBitmap(blob);
-      const canvas = document.createElement('canvas');
-      canvas.width = bitmap.width;
-      canvas.height = bitmap.height;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) continue;
-      ctx.drawImage(bitmap, 0, 0);
-      const pngBlob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'));
-      if (!pngBlob) continue;
-      const pngBytes = new Uint8Array(await pngBlob.arrayBuffer());
-      entry.bytes = pngBytes;
-      entry.contentType = 'image/png';
-    } catch {
-      // Leave as-is; sandbox will skip with warning.
-    }
+    const entries = groups.get(entry.bytes) ?? [];
+    entries.push(entry);
+    groups.set(entry.bytes, entries);
   }
+
+  const work = Array.from(groups.values());
+  let next = 0;
+  const workers = Array.from({ length: Math.min(2, work.length) }, async () => {
+    while (next < work.length) {
+      const entries = work[next++];
+      const first = entries?.[0];
+      if (!entries || !first) continue;
+      try {
+        const blob = new Blob([first.bytes as unknown as BlobPart], { type: 'image/webp' });
+        const bitmap = await createImageBitmap(blob);
+        const canvas = document.createElement('canvas');
+        canvas.width = bitmap.width;
+        canvas.height = bitmap.height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) continue;
+        ctx.drawImage(bitmap, 0, 0);
+        const pngBlob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'));
+        if (!pngBlob) continue;
+        const pngBytes = new Uint8Array(await pngBlob.arrayBuffer());
+        for (const entry of entries) {
+          entry.bytes = pngBytes;
+          entry.contentType = 'image/png';
+        }
+      } catch {
+        // Leave as-is; sandbox will skip with warning.
+      }
+    }
+  });
+  await Promise.all(workers);
 }

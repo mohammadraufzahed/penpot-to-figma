@@ -29,4 +29,16 @@ describe('plugin message transfer serialization', () => {
     expect(restoredFile.pageRootIds.get(pageId)).toBe(originalFile.pageRootIds.get(pageId));
     expect(restored.media).toBeInstanceOf(Map);
   });
+
+  it('transfers aliased media bytes only once', async () => {
+    const doc = await parsePenpotFile(await buildFixture());
+    const bytes = new Uint8Array([1, 2, 3]);
+    doc.media.set('storage-id', { ids: ['storage-id'], bytes, contentType: 'image/png', name: 'image' });
+    doc.media.set('file-media-id', { ids: ['file-media-id'], bytes, contentType: 'image/png', name: 'image' });
+
+    const transfer = serializePenpotDocument(doc);
+
+    expect(transfer.media).toHaveLength(1);
+    expect(transfer.media[0]?.[1].ids).toEqual(['storage-id', 'file-media-id']);
+  });
 });

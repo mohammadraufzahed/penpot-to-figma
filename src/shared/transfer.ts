@@ -37,6 +37,20 @@ export interface TransferPenpotDocument {
   media: Array<[string, PenpotMediaEntry]>;
 }
 
+function uniqueMediaEntries(media: Map<string, PenpotMediaEntry>): Array<[string, PenpotMediaEntry]> {
+  const byBytes = new Map<Uint8Array, PenpotMediaEntry>();
+  for (const entry of media.values()) {
+    const existing = byBytes.get(entry.bytes);
+    if (existing) {
+      existing.ids = Array.from(new Set([...existing.ids, ...entry.ids]));
+      existing.name ??= entry.name;
+    } else {
+      byBytes.set(entry.bytes, { ...entry, ids: [...entry.ids] });
+    }
+  }
+  return Array.from(byBytes.values(), (entry, index) => [`media-${index}`, entry]);
+}
+
 export function serializePenpotDocument(doc: PenpotDocument): TransferPenpotDocument {
   return {
     manifest: doc.manifest,
@@ -51,7 +65,7 @@ export function serializePenpotDocument(doc: PenpotDocument): TransferPenpotDocu
       tokens: file.tokens,
       media: Array.from(file.media)
     })),
-    media: Array.from(doc.media)
+    media: uniqueMediaEntries(doc.media)
   };
 }
 

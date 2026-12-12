@@ -1,9 +1,10 @@
 import type { PenpotShape } from '../shared/penpot';
-import { normalizePathSegments, segmentsToVectorPaths, segmentsToSvgPath } from '../shared/convert/path';
+import { normalizePathSegments, segmentsToVectorPaths, segmentsToSvgPath, translateSegments } from '../shared/convert/path';
 import { shapeGeometry } from '../shared/convert/transform';
 import type { WarningCollector } from '../shared/convert/warnings';
 import type { ImageResolver } from './paints';
 import { applyBlendMode, applyEffects, applyFills, applyOpacity, applyStrokes } from './paints';
+import { createTextNode } from './text';
 
 export interface ShapeContext {
   resolveImage: ImageResolver;
@@ -25,6 +26,69 @@ function colorToCss(color: string | undefined, opacity: number): string {
   return `rgba(${r},${g},${b},${opacity})`;
 }
 
+const SVG_CAMEL_ATTRIBUTES = new Set([
+  'viewBox',
+  'preserveAspectRatio',
+  'gradientUnits',
+  'gradientTransform',
+  'patternUnits',
+  'patternTransform',
+  'clipPathUnits',
+  'markerWidth',
+  'markerHeight',
+  'markerUnits',
+  'refX',
+  'refY',
+  'spreadMethod',
+  'stdDeviation',
+  'baseFrequency',
+  'numOctaves',
+  'filterUnits',
+  'primitiveUnits',
+  'xlink:href'
+]);
+
+function svgAttributeName(key: string): string {
+  if (SVG_CAMEL_ATTRIBUTES.has(key) || key.includes('-') || key.includes(':')) return key;
+  return key.replace(/[A-Z]/g, char => `-${char.toLowerCase()}`);
+}
+
+function serializeSvgNode(value: unknown): string {
+  if (typeof value === 'string' || typeof value === 'number') return svgEscape(String(value));
+  if (Array.isArray(value)) return value.map(serializeSvgNode).join('');
+  if (!value || typeof value !== 'object') return '';
+  const node = value as { tag?: unknown; attrs?: unknown; content?: unknown };
+  const tag = typeof node.tag === 'string' ? node.tag : '';
+  if (!tag || tag.toLowerCase() === 'script') return '';
+  const attrs = node.attrs && typeof node.attrs === 'object' && !Array.isArray(node.attrs)
+    ? Object.entries(node.attrs as Record<string, unknown>)
+        .filter(([key, val]) => val !== null && val !== undefined && typeof val !== 'object' && !key.toLowerCase().startsWith('on'))
+        .map(([key, val]) => ` ${svgAttributeName(key)}="${svgEscape(String(val))}"`)
+        .join('')
+    : '';
+  const content = Array.isArray(node.content) ? node.content.map(serializeSvgNode).join('') : '';
+  if (!content) return `<${tag}${attrs}/>`;
+  return `<${tag}${attrs}>${content}</${tag}>`;
+}
+
+/** Rebuild SVG markup from Penpot svg-raw's parsed object-tree content. */
+export function svgRawContentToSvg(shape: PenpotShape): string | null {
+  if (typeof shape.content === 'string') return shape.content;
+  if (!shape.content || typeof shape.content !== 'object') return null;
+  const content = shape.content as Record<string, unknown>;
+  const raw = typeof content.svg === 'string' ? content.svg : null;
+  if (raw) return raw;
+
+  let serialized = serializeSvgNode(content);
+  if (!serialized) return null;
+  if (!/^<svg[\s>/]/i.test(serialized)) {
+    serialized = `<svg xmlns="http://www.w3.org/2000/svg">${serialized}</svg>`;
+  } else if (!/^<svg[^>]*xmlns=/i.test(serialized)) {
+    serialized = serialized.replace(/^<svg/i, '<svg xmlns="http://www.w3.org/2000/svg"');
+  }
+  return serialized;
+}
+
 /** Build a minimal SVG string for path/bool shapes (used for boolean ops & fallback). */
 export function shapeToSvg(shape: PenpotShape): string | null {
   const segments = normalizePathSegments(shape.content);
@@ -34,10 +98,12 @@ export function shapeToSvg(shape: PenpotShape): string | null {
   const fillOpacity = shape.fills?.[0]?.fillOpacity ?? 1;
   const stroke = shape.strokes?.[0]?.strokeColor;
   const strokeWidth = shape.strokes?.[0]?.strokeWidth ?? 0;
-  const width = shape.width ?? 100;
-  const height = shape.height ?? 100;
+  const width = shape.width ?? shape.selrect?.width ?? 100;
+  const height = shape.height ?? shape.selrect?.height ?? 100;
+  const viewX = shape.selrect?.x ?? shape.x ?? 0;
+  const viewY = shape.selrect?.y ?? shape.y ?? 0;
   return (
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">` +
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="${viewX} ${viewY} ${width} ${height}">` +
     `<path d="${svgEscape(d)}" fill="${colorToCss(fill, fillOpacity)}" fill-rule="${shape.svgAttrs?.fillRule ?? 'nonzero'}"` +
     (stroke && strokeWidth > 0 ? ` stroke="${colorToCss(stroke, shape.strokes?.[0]?.strokeOpacity ?? 1)}" stroke-width="${strokeWidth}"` : '') +
     ` /></svg>`
@@ -48,14 +114,10 @@ export function shapeToSvg(shape: PenpotShape): string | null {
 export function createVectorFromShape(shape: PenpotShape): VectorNode | null {
   const segments = normalizePathSegments(shape.content);
   if (segments.length === 0) return null;
-  const hasFill = (shape.fills?.length ?? 0) > 0;
-  const vectorPaths = segmentsToVectorPaths(segments, shape.svgAttrs?.fillRule === 'evenodd' ? 'evenodd' : 'nonzero');
-  if (!hasFill) {
-    // Open path: no fill.
-    vectorPaths.forEach(p => {
-      (p as { windingRule: 'NONZERO' | 'EVENODD' | 'NONE' }).windingRule = 'NONE';
-    });
-  }
+  const originX = shape.selrect?.x ?? shape.x ?? 0;
+  const originY = shape.selrect?.y ?? shape.y ?? 0;
+  const localizedSegments = translateSegments(segments, -originX, -originY);
+  const vectorPaths = segmentsToVectorPaths(localizedSegments, shape.svgAttrs?.fillRule === 'evenodd' ? 'evenodd' : 'nonzero');
   const node = figma.createVector();
   node.vectorPaths = vectorPaths as VectorPath[];
   return node;
@@ -126,7 +188,7 @@ export async function createNodeForShape(shape: PenpotShape, ctx: ShapeContext, 
     case 'frame': {
       const frame = figma.createFrame();
       frame.name = shape.name ?? 'Frame';
-      applyLayout(frame, shape);
+      applyLayout(frame, shape, ctx);
       node = frame;
       break;
     }
@@ -182,8 +244,7 @@ export async function createNodeForShape(shape: PenpotShape, ctx: ShapeContext, 
       break;
     }
     case 'svg-raw': {
-      const raw = typeof shape.content === 'string' ? shape.content : (shape.content as Record<string, unknown>)?.svg;
-      const svgString = typeof raw === 'string' ? raw : null;
+      const svgString = svgRawContentToSvg(shape);
       if (svgString) {
         try {
           const svgNode = figma.createNodeFromSvg(svgString);
@@ -218,7 +279,6 @@ export async function createNodeForShape(shape: PenpotShape, ctx: ShapeContext, 
       break;
     }
     case 'text': {
-      const { createTextNode } = await import('./text');
       node = await createTextNode(shape, ctx);
       break;
     }
@@ -270,16 +330,20 @@ export async function createNodeForShape(shape: PenpotShape, ctx: ShapeContext, 
   return node;
 }
 
-function applyLayout(frame: FrameNode, shape: PenpotShape): void {
+function applyLayout(frame: FrameNode, shape: PenpotShape, ctx: ShapeContext): void {
   if (shape.layout !== 'flex') return;
   const dir = shape.layoutFlexDir;
   frame.layoutMode = dir === 'row' ? 'HORIZONTAL' : 'VERTICAL';
   const padding = shape.layoutPadding;
   if (padding) {
-    frame.paddingTop = padding.p1 ?? 0;
-    frame.paddingRight = padding.p2 ?? 0;
-    frame.paddingBottom = padding.p3 ?? 0;
-    frame.paddingLeft = padding.p4 ?? 0;
+    const sides = [padding.p1 ?? 0, padding.p2 ?? 0, padding.p3 ?? 0, padding.p4 ?? 0];
+    if (sides.some(value => value < 0)) {
+      ctx.warnings.add(`Negative padding on "${shape.name ?? shape.id}" was clamped to zero`, shape);
+    }
+    frame.paddingTop = Math.max(0, sides[0] ?? 0);
+    frame.paddingRight = Math.max(0, sides[1] ?? 0);
+    frame.paddingBottom = Math.max(0, sides[2] ?? 0);
+    frame.paddingLeft = Math.max(0, sides[3] ?? 0);
   }
   const gap = shape.layoutGap;
   if (gap) {

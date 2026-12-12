@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { parsePenpotFile } from '../src/shared/parser';
 import { importDocument } from '../src/sandbox/importer';
-import type { PenpotDocument } from '../src/shared/penpot';
+import type { PenpotDocument, PenpotShape } from '../src/shared/penpot';
+import { createVectorFromShape, svgRawContentToSvg } from '../src/sandbox/shapes';
 import { buildFixture } from './fixtures';
 
 type MockNode = {
@@ -156,6 +157,89 @@ describe('importDocument', () => {
     expect(variablesCreated[0]?.type).toBe('COLOR');
     expect(paintStyles[0]?.name).toBe('Primary');
     expect(textStyles[0]?.name).toBe('Body');
+  });
+
+
+
+  it('imports exported string path content as visible vector nodes', async () => {
+    const { pages } = installFigmaMock();
+    const doc = await parsePenpotFile(await buildFixture());
+    const pageId = doc.files[0]!.pages[0]!.id;
+    const shapes = doc.files[0]!.shapes.get(pageId)!;
+    const root = shapes.get('00000000-0000-0000-0000-000000000000')!;
+    shapes.set('path-1', {
+      id: 'path-1',
+      name: 'Vector artwork',
+      type: 'path',
+      x: 100,
+      y: 100,
+      selrect: { x: 100, y: 100, width: 30, height: 40 },
+      content: 'M110 120L130 120L130 140Z',
+      fills: [{ fillColor: '#ff0000', fillOpacity: 1 }]
+    });
+    root.shapes = [...(root.shapes ?? []), 'path-1'];
+
+    const result = await importDocument(doc, { createPages: true, skipLibraries: true, skipPrototype: true });
+    const rootNode = pages[1]!.children[0]!;
+
+    expect(result.success).toBe(true);
+    expect(rootNode.children.some(child => child.type === 'VECTOR')).toBe(true);
+    expect(result.warnings.some(warning => warning.message.includes('no usable path data'))).toBe(false);
+  });
+
+  it('clamps negative flex padding instead of rejecting the shape', async () => {
+    const { pages } = installFigmaMock();
+    const doc = await parsePenpotFile(await buildFixture());
+    const pageId = doc.files[0]!.pages[0]!.id;
+    const root = doc.files[0]!.shapes.get(pageId)!.get('00000000-0000-0000-0000-000000000000')!;
+    root.layout = 'flex';
+    root.layoutPadding = { p1: 8, p2: -12, p3: 8, p4: -4 };
+
+    const result = await importDocument(doc, { createPages: true, skipLibraries: true, skipPrototype: true });
+    const frame = pages[1]!.children[0]!;
+
+    expect(result.success).toBe(true);
+    expect(frame.paddingRight).toBe(0);
+    expect(frame.paddingLeft).toBe(0);
+    expect(result.warnings.some(warning => warning.message.includes('Negative padding'))).toBe(true);
+  });
+
+  it('localizes exported page-space path data for Figma vectors', () => {
+    installFigmaMock();
+    const vector = createVectorFromShape({
+      id: 'path-1',
+      name: 'Path',
+      type: 'path',
+      content: 'M110 120L130 120L130 140Z',
+      selrect: { x: 100, y: 100, width: 30, height: 40 },
+      fills: [{ fillColor: '#ff0000' }]
+    } as PenpotShape);
+
+    expect(vector).not.toBeNull();
+    expect((vector as unknown as { vectorPaths: Array<{ data: string }> }).vectorPaths[0]!.data).toBe('M 10 20 L 30 20 L 30 40 Z');
+  });
+
+  it('serializes Penpot svg-raw object trees back to SVG', () => {
+    const svg = svgRawContentToSvg({
+      id: 'svg-1',
+      name: 'SVG',
+      type: 'svg-raw',
+      content: {
+        tag: 'svg',
+        attrs: { viewBox: '0 0 10 10' },
+        content: [
+          {
+            tag: 'path',
+            attrs: { d: 'M0 0L10 10', strokeWidth: 2, fill: 'none' },
+            content: []
+          }
+        ]
+      }
+    } as PenpotShape);
+
+    expect(svg).toContain('xmlns="http://www.w3.org/2000/svg"');
+    expect(svg).toContain('viewBox="0 0 10 10"');
+    expect(svg).toContain('stroke-width="2"');
   });
 
   it('adds phase context to fatal import errors', async () => {

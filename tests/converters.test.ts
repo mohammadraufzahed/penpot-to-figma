@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { parseHexColor, penpotColorValue } from '../src/shared/convert/color';
 import { multiply, invert, applyToPoint, translation, scale, rotation, decomposeSimilarity, parseMatrix } from '../src/shared/convert/matrix';
-import { normalizePathSegments, segmentsToSvgPath, segmentsToVectorPaths } from '../src/shared/convert/path';
+import { normalizePathSegments, segmentsToSvgPath, segmentsToVectorPaths, translateSegments } from '../src/shared/convert/path';
 import { gradientTransform, applyGradientTransform, fillToPaint } from '../src/shared/convert/paint';
 import { parseTextShape, parseLineHeight, parseLetterSpacing, parseFontWeight, normalizeTextCase } from '../src/shared/convert/text';
 import { planVariables, flattenTokensFile } from '../src/shared/convert/tokens';
@@ -70,6 +70,25 @@ describe('path', () => {
     const paths = segmentsToVectorPaths(normalizePathSegments([{ command: 'moveTo', params: { x: 0, y: 0 } }]), 'evenodd');
     expect(paths[0]!.windingRule).toBe('EVENODD');
     expect(paths[0]!.data).toContain('M 0 0');
+  });
+
+  it('parses current Penpot compact SVG path strings', () => {
+    const segments = normalizePathSegments('M10.5-20L30 40C1 2 3 4 5 6Z');
+    expect(segments).toEqual([
+      { command: 'moveTo', x: 10.5, y: -20 },
+      { command: 'lineTo', x: 30, y: 40 },
+      { command: 'curveTo', c1x: 1, c1y: 2, c2x: 3, c2y: 4, x: 5, y: 6 },
+      { command: 'close' }
+    ]);
+  });
+
+  it('parses relative SVG commands and translates coordinates', () => {
+    const segments = normalizePathSegments('m10 10 l5 0 c1 1 2 2 3 3 z');
+    expect(segments[1]).toEqual({ command: 'lineTo', x: 15, y: 10 });
+    expect(segments[2]).toMatchObject({ c1x: 16, c1y: 11, c2x: 17, c2y: 12, x: 18, y: 13 });
+    const localized = translateSegments(segments, -10, -10);
+    expect(localized[0]).toMatchObject({ x: 0, y: 0 });
+    expect(localized[2]).toMatchObject({ x: 8, y: 3 });
   });
 });
 
