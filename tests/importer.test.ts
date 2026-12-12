@@ -1,7 +1,9 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { parsePenpotFile, ROOT_FRAME_ID } from '../src/shared/parser';
-import { importDocument } from '../src/sandbox/importer';
-import type { PenpotDocument } from '../src/shared/penpot';
+import { importDocument, memoryArchive, runArchive } from './driver';
+import { ImportSession } from '../src/sandbox/importer';
+import { openArchive } from '../src/shared/parser';
+import { readFile } from 'node:fs/promises';
 import { buildFixture } from './fixtures';
 
 type MockNode = {
@@ -26,6 +28,7 @@ function installFigmaMock() {
       type,
       id: `node-${++nextId}`,
       name: '',
+      setPluginData() {}, exportSettings: [], visible: true,
       children: [],
       x: 0,
       y: 0,
@@ -33,10 +36,12 @@ function installFigmaMock() {
       setGridChildPosition(row: number, column: number) { node.cell = [row, column]; },
       setReactionsAsync: async (reactions: Reaction[]) => { node.reactions = reactions; },
       appendChild(child: MockNode) {
+        if (child.parent === this) this.children.splice(this.children.indexOf(child), 1);
         child.parent = this;
         this.children.push(child);
       },
       insertChild(index: number, child: MockNode) {
+        if (child.parent === this) this.children.splice(this.children.indexOf(child), 1);
         child.parent = this;
         this.children.splice(index, 0, child);
       },
@@ -84,7 +89,10 @@ function installFigmaMock() {
   const paintStyles: Array<Record<string, unknown>> = [];
   const textStyles: Array<Record<string, unknown>> = [];
 
+  const data = new Map<string, string>();
   const figmaMock = {
+    root: { getPluginData: (key: string) => data.get(key) ?? '', setPluginData: (key: string, value: string) => data.set(key, value) },
+    base64Decode: (value: string) => Buffer.from(value, 'base64'),
     currentPage: initialPage,
     setCurrentPageAsync: async (page: MockNode) => {
       figmaMock.currentPage = page;
@@ -272,11 +280,102 @@ describe('importDocument', () => {
     expect(textStyles[0]?.name).toBe('Body');
   });
 
-  it('adds phase context to fatal import errors', async () => {
-    installFigmaMock();
+  it('cancels during a deep subtree and resumes without duplicating committed nodes', async () => {
+    const { pages } = installFigmaMock();
     const doc = await parsePenpotFile(await buildFixture());
-    const broken = { ...doc, media: {} } as unknown as PenpotDocument;
-
-    await expect(importDocument(broken, { skipLibraries: true, skipPrototype: true })).rejects.toThrow('registering images');
+    const shapes = doc.files[0].shapes.values().next().value!;
+    shapes.clear();
+    for (let i = 0; i < 2048; i++) shapes.set(String(i), { id: String(i), type: 'group', name: String(i), parentId: i ? String(i - 1) : ROOT_FRAME_ID });
+    await expect(runArchive(memoryArchive(doc), {}, (chunk, session) => {
+      if (chunk.kind === 'layers') session.control('cancel');
+    })).rejects.toThrow('Cancelled');
+    const result = await importDocument(doc, {});
+    expect(result.stats).toMatchObject({ restored: 128, nodes: 2048 });
+    expect(pages).toHaveLength(2);
+    expect(pages[1].children).toHaveLength(1);
+    let node = pages[1].children[0];
+    for (let i = 1; i < 2048; i++) node = node.children[0];
+    expect(node.name).toBe('2047');
+    expect((await importDocument(doc, {})).stats.restored).toBe(2048);
   });
+
+  it('preserves existing content when merging definitions and copies from separate pages', async () => {
+    const { pages } = installFigmaMock();
+    const doc = await parsePenpotFile(await buildFixture());
+    const file = doc.files[0], first = file.shapes.values().next().value!;
+    first.clear();
+    first.set('copy', { id: 'copy', type: 'frame', name: 'copy', componentId: 'card' });
+    file.pages.push({ id: 'lib', name: 'Library' });
+    file.shapes.set('lib', new Map([
+      ['other', { id: 'other', type: 'rect', name: 'other' }],
+      ['main', { id: 'main', type: 'frame', name: 'main', componentId: 'card', mainInstance: true }]
+    ]));
+    const existing = figma.createRectangle();
+    existing.name = 'existing';
+    figma.currentPage.appendChild(existing);
+    for (let pass = 0; pass < 2; pass++) {
+      const result = await importDocument(doc, { createPages: false });
+      expect(result.stats.instances).toBe(1);
+      expect(pages[0].children.map(n => n.name)).toEqual(['existing', 'copy', 'other', 'main']);
+    }
+  });
+
+  it('reports final stages and leaves the last page open instead of reloading the first', async () => {
+    const { pages } = installFigmaMock();
+    const phases: string[] = [];
+    const session = new ImportSession({ kind: 'start', key: 'stages', pages: 2, total: 2, options: {} }, p => phases.push(p.phase));
+    for (const id of ['first', 'last']) {
+      await session.consume({ kind: 'page', page: { id, name: id } });
+      await session.consume({ kind: 'layers', pageId: id, records: [{ depth: 0, children: 0,
+        shape: { id, name: id, type: 'frame', layout: 'flex', interactions: [{ eventType: 'click', actionType: 'prev-screen' }] } }] });
+    }
+    await session.consume({ kind: 'finish' });
+    expect(phases).toEqual(expect.arrayContaining(['page', 'layout', 'prototype', 'done']));
+    expect(figma.currentPage).toBe(pages[2]);
+    expect(session.result().success).toBe(true);
+  });
+
+  it('splits by page and intact root, preserving nested nodes', async () => {
+    const { pages } = installFigmaMock();
+    const doc = await parsePenpotFile(await buildFixture());
+    const file = doc.files[0];
+    file.pages.push({ id: 'p2', name: 'Other' });
+    file.shapes.set('p2', new Map());
+    const shapes = file.shapes.get('p2')!;
+    for (const id of ['first', 'second', 'third']) shapes.set(id, { id, type: 'frame', name: id });
+    shapes.set('child', { id: 'child', type: 'text', name: 'inside', parentId: 'second', characters: 'سلام World' });
+    const result = await importDocument(doc, { fromPage: 2, toPage: 2, fromRoot: 2, toRoot: 2 });
+    expect(result.stats).toMatchObject({ nodes: 2, pages: 1 });
+    expect(pages[1].children).toMatchObject([{ name: 'second', children: [{ name: 'inside' }] }]);
+  });
+
+  it('links thousands of earlier copies directly, preserving page order across repeated imports', async () => {
+    const { pages } = installFigmaMock();
+    const doc = await parsePenpotFile(await buildFixture());
+    const shapes = doc.files[0].shapes.values().next().value!;
+    shapes.clear();
+    const frames = vi.spyOn(figma, 'createFrame');
+    for (let i = 0; i <= 2000; i++) {
+      const id = String(i);
+      shapes.set(id, { id, name: id, type: 'frame', componentId: 'card', mainInstance: i === 2000, shapes: [id + 'x'] });
+      shapes.set(id + 'x', { id: id + 'x', type: 'rect', name: id + ' title' });
+    }
+    const result = await importDocument(doc, {});
+    expect(result.stats).toMatchObject({ instances: 2000, components: 1, nodes: 4002 });
+    expect(frames).not.toHaveBeenCalled();
+    expect((await importDocument(doc, {})).stats.restored).toBe(4002);
+    expect(pages[1].children.map(n => n.name)).toEqual(Array.from({ length: 2001 }, (_, i) => String(i)));
+  });
+
+  it.runIf(process.env.PENPOT_FILE)('reconciles a local Penpot export', async () => {
+    installFigmaMock();
+    const source = await openArchive(new Blob([new Uint8Array(await readFile(process.env.PENPOT_FILE!))]));
+    try {
+      const result = await runArchive(source, {});
+      process.stdout.write(JSON.stringify(result.stats) + '\n');
+      expect(result.success).toBe(true);
+      expect(result.stats.failed).toBe(0);
+      expect(result.warnings.some(w => /No usable SVG markup|Unsupported export format jpeg|set_paddingRight/.test(w.message))).toBe(false);
+    } finally { await source.close(); }
+  }, 120000);
 });

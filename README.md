@@ -12,7 +12,7 @@
 
 <img src="docs/import-preview.png" alt="Light theme: choose pages, layers and import options. Dark theme: track the latest layer, speed, ETA and object counts, with pause and cancel controls." width="882">
 
-*Development build · Light and dark plugin views with sample data*
+*v0.3.1 · Light and dark plugin views with sample data*
 
 </div>
 
@@ -25,7 +25,7 @@ The plugin reads your export locally and creates objects in the open Figma docum
 3. In **Figma Desktop**, open a design file. Choose **Plugins → Development → Import plugin from manifest…** and select `manifest.json`.
 4. Run **Penpot Import**, choose a current `.penpot` export, then click **Import**. Review the imported pages and warnings before editing.
 
-> **Which version has the dashboard?** The screenshot previews the local 0.3.1 development build. The public v0.2.0 ZIP predates the dashboard, ranges and checkpoint recovery. Check the [release notes](https://github.com/mohammadraufzahed/penpot-to-figma/releases) for what ships in each ZIP.
+> **Upgrading from v0.2.0?** [Download the v0.3.1 plugin ZIP](https://github.com/mohammadraufzahed/penpot-to-figma/releases/download/v0.3.1/penpot-to-figma-0.3.1.zip) for the live dashboard, import ranges and checkpoint recovery.
 
 ## What transfers
 
@@ -41,8 +41,6 @@ The plugin reads your export locally and creates objects in the open Figma docum
 **Supported input:** current ZIP/JSON `.penpot` exports, including ZIP64. Legacy v1 binary exports and individual archive entries over 256 MiB are unsupported. Figma’s image and document limits still apply.
 
 ## Large files and recovery
-
-The following controls are in the 0.3.1 development preview, not v0.2.0.
 
 **Start with a range.** Leave the fields blank for everything, or choose inclusive page and top-level layer numbers starting at 1. Top-level numbering spans the selected pages. A parent and its descendants travel together. For example, import roots 1–500 into one Figma document, then open another and import 501 onward.
 
@@ -73,8 +71,6 @@ Import the repository’s `manifest.json` in Figma Desktop. Rebuild after changi
 <details>
 <summary><strong>Architecture, tests and release workflow</strong></summary>
 
-In the 0.3.1 development pipeline:
-
 - [UI](src/ui/) reads archive windows, converts media when necessary and shows progress. Only one batch is outstanding at a time.
 - [Shared code](src/shared/) indexes hierarchy and dependencies, converts Penpot values and streams up to 128 layers or about 1 MiB of source JSON per batch, except for larger individual entries.
 - [Figma sandbox](src/sandbox/) builds definitions before copies, applies overrides, checkpoints created IDs, finishes layouts and links prototype targets.
@@ -82,7 +78,6 @@ In the 0.3.1 development pipeline:
 ```bash
 npm run typecheck
 npm test
-# 0.3.1 development build only:
 PENPOT_STRESS=1 npm test -- tests/scale.test.ts
 ```
 

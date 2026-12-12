@@ -5,102 +5,178 @@
     <title>Penpot Import</title>
     <style>
       :root {
-        color-scheme: light dark;
-        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+        color-scheme: light;
+        --muted: var(--figma-color-text-secondary, #626875);
+        --border: var(--figma-color-border, #dce0e6);
+        --surface: var(--figma-color-bg-secondary, #f4f6f8);
+        --accent: var(--figma-color-bg-brand, #086acc);
+        --link: var(--figma-color-text-brand, #086acc);
+        --danger: var(--figma-color-text-danger, #bd2828);
+        font: 13px/1.4 Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+        font-variant-numeric: tabular-nums;
       }
+      .figma-dark {
+        color-scheme: dark;
+        --surface: var(--figma-color-bg-secondary, #282b33);
+        --border: var(--figma-color-border, #414651);
+        --muted: var(--figma-color-text-secondary, #b1b8c6);
+        --link: var(--figma-color-text-brand, #87baff);
+        --danger: var(--figma-color-text-danger, #ff938c);
+      }
+      .figma-dark body { color: var(--figma-color-text, #edf1fa); background: var(--figma-color-bg, #1c1e24); }
+      * { box-sizing: border-box; }
+      [hidden] { display: none !important; }
       body {
-        margin: 0;
-        padding: 16px;
-        font-size: 13px;
-        color: var(--figma-color-text, #1e1e1e);
-        background: var(--figma-color-bg, #ffffff);
+        margin: 0; padding: 18px;
+        color: var(--figma-color-text, #20242b);
+        background: var(--figma-color-bg, white);
+        accent-color: var(--accent);
       }
-      h1 {
-        font-size: 16px;
-        margin: 0 0 8px;
+      header { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
+      header svg { background: var(--accent); color: white; border-radius: 9px; padding: 6px; }
+      h1 { font-size: 17px; letter-spacing: -.45px; margin: 0; }
+      #state { margin-left: auto; font-size: 11px; font-weight: 600; border-radius: 20px; padding: 4px 9px; background: var(--surface); color: var(--muted); }
+      #state[data-tone=live] { color: var(--link); }
+      #state[data-tone=waiting] { color: var(--danger); }
+      #state[data-tone=success] { color: var(--figma-color-text-success, #158458); }
+      .figma-dark #state[data-tone=success] { color: var(--figma-color-text-success, #70dbab); }
+      :focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+      h2 { font-size: 13px; margin: 14px 0 8px; }
+      small, dt, #status, #progressDetail { color: var(--muted); font-size: 12px; }
+      #status { margin: 9px 0; overflow-wrap: anywhere; }
+      #status:not(.error) { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+      #options, #activity { border: 1px solid var(--border); padding: 14px; border-radius: 12px; }
+      #options h2:first-child { margin-top: 0; }
+      #options small { display: block; margin: 8px 0 12px; }
+      #options label { margin: 10px 0; }
+      #options input[type=number] { height: 32px; }
+      #activity { background: linear-gradient(115deg, color-mix(in srgb, var(--accent) 7%, transparent), transparent); }
+      #activity .row { min-height: 34px; }
+      #phase { font-size: 15px; letter-spacing: -.25px; }
+      #layer { margin-top: 7px; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      #layer:empty { display: none; }
+      #timing { background: var(--surface); border-radius: 10px; padding: 10px 12px; }
+      #stats { padding: 0 12px; }
+      #dashboard .actions { position: sticky; bottom: 0; padding: 8px 0; background: var(--figma-color-bg, Canvas); }
+      #dashboard .actions { margin-top: 6px; }
+      #status.error, #warningCount { color: var(--danger); }
+      button, input { color: inherit; font: inherit; border: 1px solid var(--border); border-radius: 7px; }
+      button { background: transparent; min-height: 36px; cursor: pointer; font-weight: 600; }
+      button:hover:enabled, #dropzone.dragover { background: var(--surface); border-color: var(--link); }
+      .primary { background: var(--accent); color: var(--figma-color-text-onbrand, white); border: none; }
+      .primary:hover:enabled { background: var(--figma-color-bg-brand-hover, #0557ad); }
+      button:disabled { cursor: default; opacity: .5; }
+      #dropzone {
+        display: flex; width: 100%; align-items: center; gap: 12px; padding: 12px;
+        border-style: dashed; border-radius: 10px; text-align: left;
       }
-      .dropzone {
-        border: 2px dashed var(--figma-color-border, #d0d0d0);
-        border-radius: 8px;
-        padding: 24px;
-        text-align: center;
-        cursor: pointer;
-        margin-bottom: 12px;
+      #dropzone:disabled { border-style: solid; opacity: 1; cursor: default; }
+      #dropzone:disabled #change { display: none; }
+      #dropzone svg, #change, #percent { color: var(--link); flex: none; }
+      #file { flex: 1; min-width: 0; }
+      #fileName, #fileInfo, #page {
+        display: block; white-space: nowrap; text-overflow: ellipsis; overflow: hidden;
       }
-      .dropzone.dragover {
-        border-color: var(--figma-color-primary, #0d99ff);
-        background: var(--figma-color-bg-secondary, #f5f5f5);
-      }
-      .options {
-        display: flex;
-        flex-direction: column;
-        gap: 6px;
-        margin-bottom: 12px;
-      }
-      label {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-      }
-      button {
-        width: 100%;
-        padding: 8px;
-        border-radius: 6px;
-        border: 1px solid var(--figma-color-border, #d0d0d0);
-        background: var(--figma-color-bg-secondary, #f5f5f5);
-        color: inherit;
-        cursor: pointer;
-        font-size: 13px;
-      }
-      button:disabled {
-        opacity: 0.5;
-        cursor: not-allowed;
-      }
-      #status {
-        margin-top: 12px;
-        font-size: 12px;
-        color: var(--figma-color-text-secondary, #666);
-      }
-      #warnings {
-        margin-top: 12px;
-        max-height: 200px;
-        overflow-y: auto;
-        font-size: 11px;
-      }
-      .warning {
-        padding: 4px 0;
-        border-bottom: 1px solid var(--figma-color-border, #eee);
-      }
-      .progress {
-        margin-top: 8px;
-        height: 4px;
-        background: var(--figma-color-border, #ddd);
-        border-radius: 2px;
-        overflow: hidden;
-      }
-      .progress-bar {
-        height: 100%;
-        background: var(--figma-color-primary, #0d99ff);
-        width: 0%;
-        transition: width 0.2s;
-      }
+      #fileInfo { margin-top: 2px; font-weight: 400; }
+      .range, label, .actions, .row { display: flex; align-items: center; gap: 8px; }
+      .row, .range { justify-content: space-between; }
+      .range { margin: 6px 0; }
+      .range span { flex: 1; }
+      input[type=number] { background: transparent; padding: 4px 6px; width: 90px; }
+      input:invalid { border-color: var(--danger); }
+      input[type=checkbox] { margin: 0; width: 15px; height: 15px; }
+      label { margin: 7px 0; cursor: pointer; }
+      .actions { margin-top: 14px; }
+      .actions button { flex: 1; }
+      #phase { font-weight: 600; }
+      #percent { font-size: 24px; font-weight: 650; letter-spacing: -.8px; }
+      progress { display: block; width: 100%; height: 8px; border: none; margin: 6px 0; }
+      progress::-webkit-progress-bar { border-radius: 8px; overflow: hidden; background: var(--surface); }
+      progress::-webkit-progress-value { background: var(--accent); border-radius: 8px; }
+      #progressDetail { display: flex; justify-content: space-between; gap: 8px; }
+      #amount { flex: none; }
+      dl { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px 6px; margin: 12px 0; }
+      dd { margin: 2px 0 0; font-size: 16px; font-weight: 600; }
+      #stats { border-top: 1px solid var(--border); padding-top: 10px; }
+      #warnings { font-size: 12px; margin-top: 12px; }
+      summary { cursor: pointer; font-weight: 600; }
+      #warningList { max-height: 140px; overflow-y: auto; overflow-wrap: anywhere; }
+      #warningList div { padding: 6px 0; border-bottom: 1px solid var(--border); }
     </style>
   </head>
   <body>
-    <h1>Import Penpot file</h1>
-    <label class="dropzone" id="dropzone" tabindex="0">
-      <span>Drop a <code>.penpot</code> file here or click to browse</span>
-      <input type="file" id="fileInput" accept=".penpot,.zip" hidden />
-    </label>
-    <div class="options">
+    <header>
+      <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">
+        <path d="M2 12l10 5 10-5M2 17l10 5 10-5M12 2v10m-4-4 4 4 4-4M2 7l4-2m12 0 4 2"/>
+      </svg>
+      <h1>Penpot import</h1><span id="state">Local only</span>
+    </header>
+    <input type="file" id="fileInput" accept=".penpot,.zip" hidden />
+    <button id="dropzone" type="button">
+      <svg width="24" height="26" viewBox="0 0 24 26" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true">
+        <path d="M4 2h10l6 6v16H4zM14 2v6h6M8 13h8M8 17h6" />
+      </svg>
+      <span id="file">
+        <span id="fileName" dir="auto">Drop a Penpot file here</span>
+        <small id="fileInfo">.penpot or .zip</small>
+      </span>
+      <span id="change">Browse</span>
+    </button>
+    <div id="status" role="status">Choose an export to read it locally.</div>
+    <form id="options">
+      <h2>Import range</h2>
+      <div class="range">
+        <span>Pages</span>
+        <input type="number" min="1" id="fromPage" placeholder="1" aria-label="First page" /> to
+        <input type="number" min="1" id="toPage" placeholder="Last" aria-label="Last page" />
+      </div>
+      <div class="range">
+        <span>Top-level layers</span>
+        <input type="number" min="1" id="fromRoot" placeholder="1" aria-label="First top-level layer" /> to
+        <input type="number" min="1" id="toRoot" placeholder="Last" aria-label="Last top-level layer" />
+      </div>
+      <small>Leave blank for all. Top-level layers are numbered across the selected pages. Use separate ranges in separate Figma files.</small>
+      <h2>Import options</h2>
       <label><input type="checkbox" id="optPages" checked /> Create a Figma page per Penpot page</label>
-      <label><input type="checkbox" id="optLibraries" checked /> Import tokens, styles &amp; components</label>
+      <label><input type="checkbox" id="optLibraries" checked /> Import tokens, styles and components</label>
       <label><input type="checkbox" id="optPrototype" checked /> Import prototype interactions</label>
-    </div>
-    <button id="importBtn" disabled>Import</button>
-    <div class="progress"><div class="progress-bar" id="progressBar"></div></div>
-    <div id="status"></div>
-    <div id="warnings"></div>
+      <label><input type="checkbox" id="optResume" checked /> Resume from a saved checkpoint if available</label>
+      <div class="actions"><button class="primary" id="importBtn" disabled>Import</button></div>
+    </form>
+    <section id="dashboard" aria-label="Import progress" hidden>
+      <div id="activity">
+        <div class="row"><span id="phase"></span><span id="percent"></span></div>
+        <progress id="progressBar" aria-labelledby="phase"></progress>
+        <div id="progressDetail"><span id="amount"></span><span id="page" dir="auto"></span></div>
+        <div id="layer" dir="auto"></div>
+      </div>
+      <dl id="timing">
+        <div><dt>Elapsed</dt><dd id="elapsed"></dd></div>
+        <div><dt>Layers / sec</dt><dd id="speed">—</dd></div>
+        <div><dt>Layer ETA</dt><dd id="eta"></dd></div>
+      </dl>
+      <dl id="stats">
+        <div><dt>Pages</dt><dd id="pages"></dd></div>
+        <div><dt>Nodes</dt><dd id="nodes"></dd></div>
+        <div><dt>Components</dt><dd id="components"></dd></div>
+        <div><dt>Images</dt><dd id="images"></dd></div>
+        <div><dt>Text nodes</dt><dd id="textNodes"></dd></div>
+        <div><dt>Variables</dt><dd id="variables"></dd></div>
+        <div><dt>Instances</dt><dd id="instances"></dd></div>
+        <div><dt>Restored</dt><dd id="restored"></dd></div>
+        <div><dt>Failed</dt><dd id="failed"></dd></div>
+      </dl>
+      <div id="warningCount"></div>
+      <details id="warnings">
+        <summary id="warningSummary"></summary>
+        <div id="warningList" tabindex="0"></div>
+      </details>
+      <div class="actions">
+        <button id="cancelBtn">Cancel</button>
+        <button class="primary" id="pauseBtn">Pause</button>
+        <button id="backBtn" hidden>Back to import options</button>
+      </div>
+    </section>
     <script type="module" src="./ui.ts"></script>
   </body>
 </html>

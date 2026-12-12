@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import JSZip from 'jszip';
-import { parsePenpotFile, ROOT_FRAME_ID } from '../src/shared/parser';
+import { openArchive, parsePenpotFile, ROOT_FRAME_ID } from '../src/shared/parser';
 
 const FILE_ID = '11111111-1111-1111-1111-111111111111';
 const PAGE_ID = '22222222-2222-2222-2222-222222222222';
@@ -103,6 +103,131 @@ async function buildFixture(): Promise<ArrayBuffer> {
   return zip.generateAsync({ type: 'arraybuffer' });
 }
 
+describe('openArchive', () => {
+  it('indexes compressed Files without loading them whole and reads only ordered batches', async () => {
+    const zip = await JSZip.loadAsync(await buildFixture());
+    const base = `files/${FILE_ID}/pages/${PAGE_ID}`;
+    for (let i = 0; i < 300; i++) {
+      zip.file(`${base}/${i}.json`, JSON.stringify({ id: `s-${i}`, name: `Item ${i}`, type: 'rect' }));
+    }
+    zip.file('objects/unused.png', new Uint8Array(2 * 1024 * 1024), { compression: 'STORE' });
+    const buffer = await zip.generateAsync({ type: 'arraybuffer', compression: 'DEFLATE', streamFiles: true });
+    const ranges: number[] = [];
+    class RangedBlob extends Blob {
+      override slice(start?: number, end?: number) {
+        const part = super.slice(start, end);
+        ranges.push(part.size);
+        return part;
+      }
+      override async arrayBuffer(): Promise<ArrayBuffer> { throw new Error('Read the whole file'); }
+    }
+    const archive = await openArchive(new RangedBlob([buffer]));
+    try {
+      expect(archive.doc.files[0].shapes.size).toBe(0);
+      expect(archive.doc.media.size).toBe(0);
+      expect(archive.imageCount).toBe(2);
+      expect(archive.count(PAGE_ID)).toBe(303);
+      const ids = [];
+      for await (const batch of archive.scan(PAGE_ID)) {
+        expect(batch.length).toBeLessThanOrEqual(128);
+        ids.push(...batch.map(shape => shape.id));
+      }
+      expect(ids).toEqual([ROOT_FRAME_ID, RECT_ID, TEXT_ID, ...Array.from({ length: 300 }, (_, i) => `s-${i}`)]);
+      const requested = ['s-299', 's-0', TEXT_ID, 's-299'];
+      const shapes = await archive.read(PAGE_ID, requested);
+      expect(shapes.map(shape => shape.id)).toEqual(requested);
+      expect(shapes[0].name).toBe('Item 299');
+      expect(archive.size?.(PAGE_ID, 's-299')).toBe(JSON.stringify(shapes[0]).length);
+      await expect(archive.read(PAGE_ID, ['missing'])).rejects.toThrow('missing');
+      const media = [];
+      for await (const item of archive.media([MEDIA_FILE_ID, MEDIA_STORAGE_ID, MEDIA_FILE_ID])) media.push(item);
+      expect(media).toHaveLength(1);
+      expect(media[0].ids).toEqual([MEDIA_STORAGE_ID, MEDIA_FILE_ID]);
+      expect(media[0].bytes).toEqual(PNG_BYTES);
+      expect(media[0].bytes.buffer.byteLength).toBe(PNG_BYTES.length);
+      expect(ranges.reduce((sum, n) => sum + n, 0)).toBeLessThan(buffer.byteLength);
+    } finally { await archive.close(); }
+  });
+
+  it('preserves duplicate IDs, including colliding filenames, during random access and rescans', async () => {
+    const zip = await JSZip.loadAsync(await buildFixture());
+    const base = `files/${FILE_ID}/pages/${PAGE_ID}`;
+    zip.file(`${base}/other.json`, JSON.stringify({ id: RECT_ID, name: 'Other', type: 'circle' }));
+    zip.file(`${base}/last.json`, JSON.stringify({ id: 'other', name: 'Last', type: 'rect' }));
+    const archive = await openArchive(await zip.generateAsync({ type: 'uint8array' }));
+    try {
+      expect((await archive.read(PAGE_ID, ['other']))[0].name).toBe('Last');
+      const scanned = [];
+      for await (const batch of archive.scan(PAGE_ID)) scanned.push(...batch);
+      expect(new Set(scanned.map(shape => shape.id)).size).toBe(5);
+      expect(scanned[3]).toMatchObject({ name: 'Other', type: 'circle', importError: expect.stringContaining(RECT_ID) });
+      expect(await archive.read(PAGE_ID, scanned.map(shape => shape.id))).toEqual(scanned);
+    } finally { await archive.close(); }
+  });
+
+  it('changes the resume key for a same-size edit and accepts subarray inputs', async () => {
+    const bytes = await buildFixture();
+    const zip = await JSZip.loadAsync(bytes);
+    const path = `files/${FILE_ID}/pages/${PAGE_ID}/${RECT_ID}.json`;
+    const shape = zip.file(path)!;
+    zip.file(path, (await shape.async('string')).replace('Card', 'Tile'), { date: shape.date });
+    const edited = await zip.generateAsync({ type: 'arraybuffer' });
+    expect(edited.byteLength).toBe(bytes.byteLength);
+    const padded = new Uint8Array(bytes.byteLength + 10);
+    padded.set(new Uint8Array(bytes), 5);
+    const archives = await Promise.all([openArchive(bytes), openArchive(padded.subarray(5, -5)), openArchive(edited)]);
+    try {
+      expect(archives[0].key).toBe(archives[1].key);
+      expect(archives[0].key).not.toBe(archives[2].key);
+    } finally { await Promise.all(archives.map(archive => archive.close())); }
+  });
+
+  it('reads ZIP64 entry offsets even in small archives', async () => {
+    const bytes = Buffer.from(await buildFixture());
+    const end = bytes.length - 22;
+    const first = bytes.readUInt32LE(end + 16);
+    const extra = first + 46 + bytes.readUInt16LE(first + 28);
+    const field = Buffer.alloc(12);
+    field.writeUInt16LE(1, 0);
+    field.writeUInt16LE(8, 2);
+    field.writeBigUInt64LE(BigInt(bytes.readUInt32LE(first + 42)), 4);
+    bytes.writeUInt32LE(0xffffffff, first + 42);
+    bytes.writeUInt16LE(field.length, first + 30);
+    bytes.writeUInt32LE(bytes.readUInt32LE(end + 12) + field.length, end + 12);
+    const archive = await openArchive(Buffer.concat([bytes.subarray(0, extra), field, bytes.subarray(extra)]));
+    try { expect(archive.doc.manifest.files[0].id).toBe(FILE_ID); }
+    finally { await archive.close(); }
+  });
+
+  it('reports a lazy media checksum failure once with all aliases and continues reading', async () => {
+    const bytes = Buffer.from(await buildFixture());
+    bytes[bytes.indexOf(PNG_BYTES)] ^= 1;
+    const archive = await openArchive(bytes);
+    try {
+      const items = [];
+      for await (const image of archive.media([MEDIA_FILE_ID, MEDIA_STORAGE_ID])) items.push(image);
+      expect(items).toEqual([expect.objectContaining({
+        ids: [MEDIA_STORAGE_ID, MEDIA_FILE_ID], bytes: new Uint8Array(), importError: expect.stringContaining('checksum')
+      })]);
+      expect((await archive.read(PAGE_ID, [RECT_ID]))[0].name).toBe('Card');
+    } finally { await archive.close(); }
+  });
+
+  it('aborts indexing and lazy reads without converting cancellation into a fallback', async () => {
+    const buffer = await buildFixture();
+    const controller = new AbortController();
+    const archive = await openArchive(buffer);
+    try {
+      const { signal } = controller;
+      controller.abort(new Error('Stopped'));
+      await expect(openArchive(buffer, signal)).rejects.toThrow('Stopped');
+      await expect(archive.scan(PAGE_ID, signal)[Symbol.asyncIterator]().next()).rejects.toThrow('Stopped');
+      await expect(archive.read(PAGE_ID, [RECT_ID], signal)).rejects.toThrow('Stopped');
+      await expect(archive.media([MEDIA_FILE_ID], signal)[Symbol.asyncIterator]().next()).rejects.toThrow('Stopped');
+    } finally { await archive.close(); }
+  });
+});
+
 describe('parsePenpotFile', () => {
   it('parses manifest, pages, shapes, tokens and media', async () => {
     const buffer = await buildFixture();
@@ -182,12 +307,21 @@ describe('parsePenpotFile', () => {
     expect(doc.media.get('other')).toBe(image);
   });
 
-  it('identifies the failing entry in a corrupt archive', async () => {
+  it('preserves a corrupt shape by filename with a warning and keeps its siblings', async () => {
     const zip = await JSZip.loadAsync(await buildFixture());
     const path = `files/${FILE_ID}/pages/${PAGE_ID}/${RECT_ID}.json`;
     zip.file(path, '{');
-    const bytes = await zip.generateAsync({ type: 'uint8array' });
-    await expect(parsePenpotFile(bytes)).rejects.toThrow(path);
+    const doc = await parsePenpotFile(await zip.generateAsync({ type: 'uint8array' }));
+    const shapes = doc.files[0].shapes.get(PAGE_ID)!;
+    expect(shapes.get(RECT_ID)).toMatchObject({ id: RECT_ID, name: expect.stringContaining(RECT_ID), importError: expect.stringContaining(path) });
+    expect(shapes.get(TEXT_ID)?.type).toBe('text');
+  });
+
+  it('identifies malformed page metadata instead of producing an empty page', async () => {
+    const zip = await JSZip.loadAsync(await buildFixture());
+    const path = `files/${FILE_ID}/pages/${PAGE_ID}.json`;
+    zip.file(path, '{');
+    await expect(openArchive(await zip.generateAsync({ type: 'uint8array' }))).rejects.toThrow(path);
   });
 
   it('rejects unsupported manifest versions rather than importing an empty document', async () => {

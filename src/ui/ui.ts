@@ -1,190 +1,430 @@
-import { parsePenpotFile } from '../shared/parser';
-import { serializePenpotDocument, type TransferPenpotDocument } from '../shared/transfer';
-import type { ImportOptions, SandboxToUIMessage } from '../shared/messages';
+import { openArchive, type Archive } from '../shared/parser';
+import { streamArchive } from '../shared/stream';
+import type { ImportChunk, ImportOptions, ImportProgress, ImportResult, ImportStats, SandboxToUIMessage, UIToSandboxMessage } from '../shared/messages';
+import type { PenpotMediaEntry } from '../shared/penpot';
 
-const dropzone = document.getElementById('dropzone') as HTMLLabelElement;
-const fileInput = document.getElementById('fileInput') as HTMLInputElement;
-const importBtn = document.getElementById('importBtn') as HTMLButtonElement;
-const statusEl = document.getElementById('status') as HTMLDivElement;
-const warningsEl = document.getElementById('warnings') as HTMLDivElement;
-const progressBar = document.getElementById('progressBar') as HTMLDivElement;
-const optPages = document.getElementById('optPages') as HTMLInputElement;
-const optLibraries = document.getElementById('optLibraries') as HTMLInputElement;
-const optPrototype = document.getElementById('optPrototype') as HTMLInputElement;
+const el = (id: string) => document.getElementById(id)!;
+const input = (id: string) => el(id) as HTMLInputElement;
+const fileInput = input('fileInput');
+const dropzone = el('dropzone') as HTMLButtonElement;
+const options = el('options') as HTMLFormElement;
+const importBtn = el('importBtn') as HTMLButtonElement;
+const pauseBtn = el('pauseBtn') as HTMLButtonElement;
+const cancelBtn = el('cancelBtn') as HTMLButtonElement;
+const backBtn = el('backBtn');
+const progressBar = el('progressBar') as HTMLProgressElement;
+const fromPage = input('fromPage'), toPage = input('toPage');
+const fromRoot = input('fromRoot'), toRoot = input('toRoot');
+const format = new Intl.NumberFormat('en-US', { maximumFractionDigits: 1 }).format;
+const counters = ['pages', 'nodes', 'components', 'images', 'textNodes', 'variables', 'instances', 'restored', 'failed'] as const;
+const phases: Record<string, string> = {
+  index: 'Indexing archive', libraries: 'Preparing libraries', layers: 'Importing layers',
+  page: 'Opening page', fonts: 'Loading fonts', layout: 'Finishing layout', order: 'Restoring layer order',
+  prototype: 'Linking interactions', done: 'Finishing import'
+};
 
-let parsedDoc: TransferPenpotDocument | null = null;
-let selection: AbortController | undefined;
-let importing = false;
+const units: Record<string, string> = { layers: ' layers', index: ' entries', layout: ' containers', order: ' moves', prototype: ' interactions' };
+let archive: Archive | undefined;
+let opening: AbortController | undefined;
+let chunkId = 0;
 
-function setImporting(active: boolean): void {
-  importing = active;
-  importBtn.disabled = active || !parsedDoc;
-  fileInput.disabled = active;
-  dropzone.setAttribute('aria-disabled', String(active));
-  optPages.disabled = optLibraries.disabled = optPrototype.disabled = active;
+function state(label: string, tone = '') {
+  const badge = el('state');
+  if (badge.textContent !== label) badge.textContent = label;
+  if (badge.dataset.tone !== tone) badge.dataset.tone = tone;
 }
 
-function setStatus(msg: string): void {
-  statusEl.textContent = msg;
+function status(message: string, error = false): void {
+  if (el('status').textContent !== message) el('status').title = el('status').textContent = message;
+  el('status').classList.toggle('error', error);
 }
 
-function setProgress(pct: number): void {
-  progressBar.style.width = `${Math.round(pct * 100)}%`;
+function setup(message: string, error = false): void {
+  state(error ? 'Check file' : archive ? 'Ready' : 'Local only', error ? 'waiting' : '');
+  options.hidden = false;
+  el('dashboard').hidden = true;
+  importBtn.disabled = !archive;
+  status(message, error);
 }
 
-function showWarnings(warnings: Array<{ message: string; shapeId?: string; shapeName?: string }>): void {
-  warningsEl.innerHTML = '';
-  if (warnings.length === 0) return;
-  const header = document.createElement('div');
-  header.textContent = `Warnings (${warnings.length}):`;
-  header.style.fontWeight = 'bold';
-  warningsEl.appendChild(header);
-  for (const w of warnings.slice(0, 100)) {
-    const div = document.createElement('div');
-    div.className = 'warning';
-    div.textContent = `${w.shapeName ? `[${w.shapeName}] ` : ''}${w.message}`;
-    warningsEl.appendChild(div);
+function dashboard(preparing: boolean): void {
+  state(preparing ? 'Reading' : 'Starting');
+  el('layer').textContent = '';
+  options.hidden = true;
+  importBtn.disabled = true;
+  el('dashboard').hidden = false;
+  el('stats').hidden = el('timing').hidden = pauseBtn.hidden = preparing;
+  backBtn.hidden = true;
+  cancelBtn.hidden = cancelBtn.disabled = pauseBtn.disabled = false;
+  pauseBtn.textContent = 'Pause';
+  el('warnings').hidden = el('warningCount').hidden = true;
+  el('warnings').removeAttribute('open');
+  el('warningList').replaceChildren();
+  progressBar.removeAttribute('value');
+  el('page').textContent = el('amount').textContent = el('percent').textContent = '';
+  el('phase').textContent = preparing ? 'Reading archive' : 'Preparing import';
+}
+
+function showProgress(current: number, total: number, unit: string): void {
+  if (total <= 0) {
+    progressBar.removeAttribute('value');
+    el('amount').textContent = el('percent').textContent = '';
+    return;
   }
-  if (warnings.length > 100) {
-    const more = document.createElement('div');
-    more.textContent = `…and ${warnings.length - 100} more`;
-    warningsEl.appendChild(more);
+  progressBar.max = total;
+  progressBar.value = current;
+  el('amount').textContent = `${format(current)} / ${format(total)}${unit}`;
+  el('percent').textContent = `${format(progressBar.position * 100)}%`;
+}
+
+function showStats(stats: Partial<ImportStats>): void {
+  for (const key of counters) {
+    const n = stats[key];
+    if (n !== undefined) el(key).textContent = format(n);
+  }
+  if (stats.warnings !== undefined) {
+    el('warningCount').hidden = !stats.warnings;
+    el('warningCount').textContent = `Warnings: ${format(stats.warnings)}`;
   }
 }
 
-dropzone.addEventListener('keydown', e => {
-  if (e.key === 'Enter' || e.key === ' ') {
-    e.preventDefault();
-    fileInput.click();
+function showResult({ stats, warnings }: ImportResult): void {
+  showStats(stats);
+  if (!warnings.length) return;
+  el('warningCount').hidden = true;
+  el('warnings').hidden = false;
+  el('warningSummary').textContent = `Warnings: ${format(stats.warnings)}` +
+    (stats.warnings > warnings.length ? ` (showing first ${warnings.length})` : '');
+  for (const warning of warnings) {
+    const row = document.createElement('div');
+    const name = warning.shapeName || warning.shapeId;
+    row.textContent = name ? `[${name}] ${warning.message}` : warning.message;
+    el('warningList').appendChild(row);
   }
-});
-fileInput.addEventListener('change', () => {
-  const file = fileInput.files?.[0];
-  if (file) {
-    void handleFile(file);
-    fileInput.value = '';
-  }
-});
-
-for (const eventName of ['dragenter', 'dragover']) {
-  dropzone.addEventListener(eventName, e => {
-    e.preventDefault();
-    if (!importing) dropzone.classList.add('dragover');
-  });
 }
-dropzone.addEventListener('dragleave', () => dropzone.classList.remove('dragover'));
-dropzone.addEventListener('drop', e => {
-  e.preventDefault();
-  dropzone.classList.remove('dragover');
 
-  let file: File | null = null;
-  if (e.dataTransfer?.items) {
-    for (const item of Array.from(e.dataTransfer.items)) {
-      if (item.kind === 'file') {
-        file = item.getAsFile();
-        break;
-      }
+function duration(seconds: number): string {
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor(seconds / 60) % 60;
+  return `${hours ? `${hours}h ` : ''}${minutes || hours ? `${minutes}m ` : ''}${Math.floor(seconds % 60)}s`;
+}
+
+function post(message: UIToSandboxMessage): void {
+  parent.postMessage({ pluginMessage: message }, '*');
+}
+
+async function run(source: Archive, settings: ImportOptions): Promise<void> {
+  const controller = new AbortController();
+  const { signal } = controller;
+  let started = false;
+  let pending: { id: number; resolve: () => void; reject: (error: Error) => void } | undefined;
+  let result: ImportResult | undefined;
+  let failure: string | undefined;
+  let finish!: () => void;
+  const terminal = new Promise<void>(resolve => { finish = resolve; });
+  let resume: (() => void) | undefined;
+  let paused: Promise<void> | undefined;
+  let pausedAt = 0;
+  let start = performance.now();
+  let layerStart: number | undefined;
+  let layers = 0, total = 0;
+  let layerEnd: number | undefined;
+  let sampleTime = 0, sampleNodes = 0, recentSpeed = 0;
+  let phase = '';
+  let description = 'Preparing import…';
+  let lastActivity = performance.now();
+  let disconnected = false;
+  let stopWaiting!: () => void;
+  const stopped = new Promise<void>(resolve => { stopWaiting = resolve; });
+  const elapsed = () => ((paused ? pausedAt : performance.now()) - start) / 1000;
+
+  function watch(): void {
+    tick();
+    if ((paused && !signal.aborted) || result || disconnected) return;
+    const idle = performance.now() - lastActivity;
+    if (!signal.aborted) state(idle < 1500 ? 'Live' : `Updated ${Math.floor(idle / 1000)}s ago`, idle >= 15000 ? 'waiting' : 'live');
+    if (signal.aborted) {
+      if (idle < 15000) return;
+      // Never start another writer if the previous sandbox might still be running.
+      disconnected = true;
+      failure = `${failure ?? ''} Cancellation not confirmed. Close and reopen the plugin, then resume with the same file and options.`.trim();
+      pending?.reject(new Error(failure));
+      pending = undefined;
+      finish();
+    } else if (idle >= 120000) {
+      const location = [phases[phase] ?? 'Preparation', el('page').textContent, el('amount').textContent].filter(Boolean).join(' · ');
+      failure = `No progress for two minutes: ${location}.`;
+      cancel();
+    } else if (idle >= 15000) {
+      status(`${description} No update for ${Math.floor(idle / 1000)}s. You can cancel and resume.`);
     }
   }
-  file ??= e.dataTransfer?.files?.[0] ?? null;
-  if (file) void handleFile(file);
-});
 
-importBtn.addEventListener('click', () => {
-  if (!parsedDoc || importing) return;
-  const options: ImportOptions = {
-    createPages: optPages.checked,
-    skipLibraries: !optLibraries.checked,
-    skipPrototype: !optPrototype.checked
+  function tick(): void {
+    const seconds = elapsed();
+    const layerSeconds = (layerEnd ?? seconds) - (layerStart ?? seconds);
+    const average = layerSeconds > 0 ? layers / layerSeconds : 0;
+    const interval = seconds - sampleTime;
+    if (layerStart !== undefined && interval >= 1) {
+      recentSpeed = (layers - sampleNodes) / interval;
+      sampleTime = seconds;
+      sampleNodes = layers;
+    }
+    const speed = layerEnd !== undefined || sampleTime === layerStart ? average : recentSpeed;
+    el('elapsed').textContent = duration(seconds);
+    el('speed').textContent = layerStart === undefined || paused ? '—' : format(speed);
+    el('eta').textContent = phase === 'layers' && speed && total > layers
+      ? duration(Math.ceil((total - layers) / speed)) : '—';
+  }
+
+  function update(p: ImportProgress): void | Promise<void> {
+    if (signal.aborted) return;
+    lastActivity = performance.now();
+    if (!paused) state('Live', 'live');
+    el('layer').title = el('layer').textContent = p.layer ? `Latest layer · ${p.layer}` : '';
+    phase = p.phase;
+    el('phase').textContent = phases[phase] ?? phase;
+    description = p.message || (phase === 'layers' ? 'Creating editable layers in Figma…' : 'Preparing styles and assets…');
+    if (!paused) status(description);
+    el('page').title = el('page').textContent = p.page ?? '';
+    showProgress(p.current, p.total, units[phase] ?? '');
+    if (phase === 'layers') {
+      layers = p.current;
+      total = p.total;
+      if (total && layers === total) layerEnd ??= elapsed();
+    }
+    showStats(p);
+    tick();
+    return paused;
+  }
+
+  function receive(event: MessageEvent): void {
+    const msg = event.data?.pluginMessage as SandboxToUIMessage | undefined;
+    if (event.source !== parent || !started || !msg) return;
+    if (msg.type === 'progress') update(msg.progress);
+    if (msg.type === 'ack' && pending && msg.id === pending.id) {
+      if (msg.progress) update(msg.progress);
+      pending.resolve();
+      pending = undefined;
+    }
+    if (msg.type === 'result' || msg.type === 'error') {
+      if (msg.type === 'result') {
+        result = msg;
+        pending?.resolve();
+      } else {
+        failure ??= msg.message;
+        pending?.reject(new Error(msg.message));
+        controller.abort();
+      }
+      pending = undefined;
+      resume?.();
+      finish();
+    }
+  }
+
+  async function send(chunk: ImportChunk): Promise<void> {
+    if (paused) await paused;
+    signal.throwIfAborted();
+    if (chunk.kind === 'media') {
+      await convertImage(chunk.entry, signal);
+      if (paused) await paused;
+      signal.throwIfAborted();
+    }
+    lastActivity = performance.now();
+    if (chunk.kind === 'start') total = chunk.total;
+    if (chunk.kind === 'layers' && layerStart === undefined) sampleTime = layerStart = elapsed();
+    await new Promise<void>((resolve, reject) => {
+      const id = ++chunkId;
+      pending = { id, resolve, reject };
+      post({ type: 'chunk', id, chunk });
+      started = true;
+    });
+  }
+
+  function cancel(): void {
+    lastActivity = performance.now();
+    controller.abort();
+    stopWaiting();
+    cancelBtn.disabled = pauseBtn.disabled = true;
+    state('Stopping');
+    status('Waiting for Figma to confirm cancellation…');
+    resume?.();
+    if (started) post({ type: 'cancel' });
+  }
+
+  pauseBtn.onclick = () => {
+    if (paused) {
+      start += performance.now() - pausedAt;
+      lastActivity = performance.now();
+      paused = undefined;
+      resume?.();
+      resume = undefined;
+      if (started) post({ type: 'resume' });
+      pauseBtn.textContent = 'Pause';
+      state('Resuming');
+      status(description);
+    } else {
+      pausedAt = performance.now();
+      paused = new Promise<void>(resolve => { resume = resolve; });
+      if (started) post({ type: 'pause' });
+      pauseBtn.textContent = 'Resume';
+      state('Paused');
+      status('Paused');
+    }
+    tick();
   };
-  setImporting(true);
-  showWarnings([]);
-  setStatus('Importing…');
-  setProgress(0);
+  cancelBtn.onclick = cancel;
+  fileInput.disabled = dropzone.disabled = true;
+  dashboard(false);
+  status(description);
+  for (const key of counters) el(key).textContent = '—';
+  tick();
+  const timer = window.setInterval(watch, 1000);
+  window.addEventListener('message', receive);
   try {
-    parent.postMessage({ pluginMessage: { type: 'import', document: parsedDoc, options } }, '*');
+    await Promise.race([streamArchive(source, settings, send, signal, update), stopped]);
   } catch (err) {
-    setImporting(false);
-    setStatus(`Error sending import: ${err instanceof Error ? err.message : String(err)}`);
+    if (!signal.aborted) {
+      failure = err instanceof Error ? err.message : String(err);
+      if (started && !result) cancel();
+    }
   }
-});
+  // The sandbox retains ownership until the final response, including cancellation between chunks.
+  if (started) await terminal;
+  window.removeEventListener('message', receive);
+  window.clearInterval(timer);
+  pauseBtn.onclick = cancelBtn.onclick = null;
+  pauseBtn.hidden = cancelBtn.hidden = true;
+  fileInput.disabled = dropzone.disabled = backBtn.hidden = disconnected;
+  const success = !failure && result?.success;
+  const cancelled = signal.aborted && !failure && !success;
+  state(success ? 'Complete' : cancelled ? 'Stopped' : 'Needs attention', success ? 'success' : cancelled ? '' : 'waiting');
+  el('layer').textContent = '';
+  paused = undefined;
+  el('phase').textContent = success ? 'Import complete' : cancelled ? 'Import cancelled' : 'Import failed';
+  status(failure ?? result?.message ?? 'Import cancelled', !success && !cancelled);
+  if (disconnected) {
+    progressBar.value = 0;
+    el('percent').textContent = '';
+  } else if (total) {
+    if (result) layers = result.stats.nodes;
+    el('page').textContent = '';
+    showProgress(layers, total, ' layers');
+  } else if (success) {
+    progressBar.value = progressBar.max;
+    el('percent').textContent = '100%';
+  } else if (progressBar.position < 0) progressBar.value = 0;
+  if (result) showResult(result);
+  phase = 'done';
+  tick();
+}
 
-window.onmessage = (event: MessageEvent) => {
-  const msg = event.data?.pluginMessage as SandboxToUIMessage | undefined;
-  if (!importing || !msg) return;
+options.onsubmit = event => {
+  event.preventDefault();
+  if (!archive || options.hidden) return;
+  void run(archive, {
+    createPages: input('optPages').checked,
+    skipLibraries: !input('optLibraries').checked,
+    skipPrototype: !input('optPrototype').checked,
+    resume: input('optResume').checked,
+    fromPage: fromPage.valueAsNumber || undefined, toPage: toPage.valueAsNumber || undefined,
+    fromRoot: fromRoot.valueAsNumber || undefined, toRoot: toRoot.valueAsNumber || undefined
+  });
+};
+for (const [from, to] of [[fromPage, toPage], [fromRoot, toRoot]]) {
+  from.oninput = () => { to.min = from.value || '1'; };
+}
+backBtn.onclick = () => setup('Ready to import');
 
-  if (msg.type === 'progress') {
-    const { current, total, message } = msg.progress;
-    setProgress(total > 0 ? current / total : 0);
-    setStatus(message ?? `${msg.progress.phase} ${current}/${total}`);
-  } else if (msg.type === 'result') {
-    setImporting(false);
-    setProgress(1);
-    setStatus(msg.message ?? (msg.success ? 'Import complete' : 'Import failed'));
-    showWarnings(msg.warnings ?? []);
-  } else if (msg.type === 'error') {
-    setImporting(false);
-    setProgress(0);
-    setStatus(`Error: ${msg.message}`);
-  }
+dropzone.onclick = () => fileInput.click();
+fileInput.onchange = () => {
+  const file = fileInput.files?.[0];
+  fileInput.value = '';
+  if (file) void handleFile(file);
+};
+dropzone.ondragover = event => {
+  event.preventDefault();
+  if (!dropzone.disabled) dropzone.classList.add('dragover');
+};
+dropzone.ondragleave = () => dropzone.classList.remove('dragover');
+dropzone.ondrop = event => {
+  event.preventDefault();
+  dropzone.classList.remove('dragover');
+  const file = event.dataTransfer?.files[0];
+  if (file) void handleFile(file);
 };
 
 async function handleFile(file: File): Promise<void> {
-  if (importing) return;
-  selection?.abort();
-  selection = new AbortController();
-  const { signal } = selection;
-  parsedDoc = null;
-  importBtn.disabled = true;
-  showWarnings([]);
-  setStatus('Parsing .penpot file…');
-  setProgress(0.1);
+  if (dropzone.disabled) return;
+  opening?.abort();
+  opening = new AbortController();
+  const { signal } = opening;
+  const previous = archive;
+  archive = undefined;
+  const size = file.size < 1048576 ? `${format(file.size / 1024)} KB` : `${format(file.size / 1048576)} MB`;
+  el('fileName').title = el('fileName').textContent = file.name;
+  el('fileInfo').textContent = size;
+  el('change').textContent = 'Change';
+  for (const field of [fromPage, toPage, fromRoot, toRoot]) {
+    field.value = '';
+    field.min = '1';
+    field.removeAttribute('max');
+  }
+  toPage.placeholder = 'Last';
+  dashboard(true);
+  status('Reading page and asset information…');
+  cancelBtn.onclick = () => {
+    opening?.abort();
+    setup('Preparation cancelled. Choose a file to start again.');
+  };
   try {
-    const buffer = await file.arrayBuffer();
+    await previous?.close();
     if (signal.aborted) return;
-    const doc = await parsePenpotFile(buffer, signal);
-    if (signal.aborted) return;
-    const transfer = serializePenpotDocument(doc);
-    await convertImages(transfer, signal);
-    if (signal.aborted) return;
-    parsedDoc = transfer;
-    importBtn.disabled = false;
-    const pageCount = transfer.files.reduce((sum, f) => sum + f.pages.length, 0);
-    setStatus(`Ready: ${transfer.files.length} file(s), ${pageCount} page(s), ${transfer.media.length} media item(s)`);
-    setProgress(0);
+    const source = await openArchive(file, signal);
+    if (signal.aborted) return await source.close();
+    archive = source;
+    let pages = 0, entries = 0, components = 0;
+    for (const data of archive.doc.files) {
+      pages += data.pages.length;
+      components += data.components.size;
+      for (const page of data.pages) entries += archive.count(page.id);
+    }
+    fromPage.max = toPage.max = String(pages);
+    toPage.placeholder = String(pages);
+    el('fileInfo').textContent = `${size} · ${format(pages)} ${pages === 1 ? 'page' : 'pages'} · ${format(entries)} ${entries === 1 ? 'entry' : 'entries'}`;
+    setup(`Ready to import · ${format(components)} components · ${format(archive.imageCount)} media items`);
   } catch (err) {
-    if (signal.aborted) return;
-    setProgress(0);
-    setStatus(`Failed to parse: ${err instanceof Error ? err.message : String(err)}`);
+    if (!signal.aborted) setup(`Could not read archive: ${err instanceof Error ? err.message : String(err)}`, true);
   }
 }
 
-/** Rasterize unsupported image paints once per storage object, not once per alias. */
-async function convertImages(doc: TransferPenpotDocument, signal: AbortSignal): Promise<void> {
-  for (const entry of doc.media) {
+/** Rasterize only referenced image paints, before transferring their media chunk. */
+async function convertImage(entry: PenpotMediaEntry, signal: AbortSignal): Promise<void> {
+  if (entry.contentType !== 'image/webp' && entry.contentType !== 'image/svg+xml') return;
+  const blob = new Blob([entry.bytes as BlobPart], { type: entry.contentType });
+  const url = URL.createObjectURL(blob);
+  const image = new Image();
+  const abort = () => image.removeAttribute('src');
+  signal.addEventListener('abort', abort);
+  try {
+    image.src = url;
+    await image.decode();
     if (signal.aborted) return;
-    if (entry.contentType !== 'image/webp' && entry.contentType !== 'image/svg+xml') continue;
-    const blob = new Blob([entry.bytes as BlobPart], { type: entry.contentType });
-    const url = URL.createObjectURL(blob);
-    try {
-      const image = new Image();
-      image.src = url;
-      await image.decode();
-      if (signal.aborted) return;
-      const canvas = document.createElement('canvas');
-      canvas.width = image.naturalWidth;
-      canvas.height = image.naturalHeight;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) continue;
-      ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
-      const png = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'));
-      if (!png) continue;
-      entry.bytes = new Uint8Array(await png.arrayBuffer());
-      entry.contentType = 'image/png';
-    } catch {
-      // Keep the original bytes for the sandbox to try and report if unsupported.
-    } finally {
-      URL.revokeObjectURL(url);
-    }
+    const canvas = document.createElement('canvas');
+    canvas.width = image.naturalWidth;
+    canvas.height = image.naturalHeight;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.drawImage(image, 0, 0);
+    const png = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'));
+    canvas.width = 0;
+    if (!png || signal.aborted) return;
+    entry.bytes = new Uint8Array(await png.arrayBuffer());
+    entry.contentType = 'image/png';
+  } catch {
+    // Keep original bytes for the sandbox to try and report if unsupported.
+  } finally {
+    signal.removeEventListener('abort', abort);
+    URL.revokeObjectURL(url);
   }
 }

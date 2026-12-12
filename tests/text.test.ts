@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createTextNode, resolveFont } from '../src/sandbox/text';
+import { createTextNode, preloadFonts, resolveFont } from '../src/sandbox/text';
 import { WarningCollector } from '../src/shared/convert/warnings';
 import type { PenpotShape } from '../src/shared/penpot';
 
@@ -57,6 +57,53 @@ describe('text import', () => {
     expect(node.fills[0]).toMatchObject({ type: 'SOLID' });
     expect(node.resize).toHaveBeenCalledWith(140, 40);
     expect(existing.textAutoResize).toBe('HEIGHT');
+  });
+
+  it('matches installed display families and named weights once across a batch', async () => {
+    const { loadFontAsync, ctx } = setup();
+    const installed = [
+      { family: 'Source Sans Pro', style: 'Bold' },
+      { family: 'IRAN Sans X', style: 'DemiBold' },
+      { family: 'IRANYekan(FaNum)', style: 'Medium' }
+    ];
+    const list = vi.fn(async () => installed.map(fontName => ({ fontName })));
+    figma.listAvailableFontsAsync = list;
+    loadFontAsync.mockImplementation(async ({ family, style }) => {
+      if (!installed.some(f => f.family === family && f.style === style)) throw new Error('missing');
+      return undefined;
+    });
+    const batch = ['sourcesanspro', 'IRANSansX', 'IRANYekanFN'].map((fontFamily, i) => ({
+      ...shape, id: String(i), fontFamily, fontWeight: [700, 600, 500][i], characters: 'text'
+    }));
+    await preloadFonts(batch, ctx);
+    const attempts = loadFontAsync.mock.calls.length;
+    for (const [i, item] of batch.entries()) {
+      expect((await createTextNode(item, ctx)).fontName).toEqual(installed[i]);
+    }
+    expect(loadFontAsync).toHaveBeenCalledTimes(attempts);
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(ctx.warnings.warnings).toEqual([]);
+  });
+
+  it('uses the nearest available weight instead of silently losing emphasis', async () => {
+    const { loadFontAsync, ctx } = setup();
+    const family = 'IRANSansX';
+    figma.listAvailableFontsAsync = async () => ['Regular', 'Bold'].map(style => ({ fontName: { family, style } }));
+    loadFontAsync.mockImplementation(async font => {
+      if (!['Regular', 'Bold'].includes(font.style)) throw new Error('missing');
+      return undefined;
+    });
+    expect(await resolveFont(family, 600, 'normal', ctx.warnings)).toEqual({ family, style: 'Bold' });
+    expect(ctx.warnings.warnings[0]?.message).toContain('using IRANSansX Bold');
+  });
+
+  it('respects RTL while preserving source text and explicit alignment', async () => {
+    const { ctx } = setup();
+    const text = '123 - متن';
+    const content = { type: 'root', children: [{ children: [{ textDirection: 'rtl', children: [{ text }] }] }] };
+    expect(await createTextNode({ ...shape, content }, ctx)).toMatchObject({ characters: text, textAlignHorizontal: 'RIGHT' });
+    expect((await createTextNode({ ...shape, content, textAlign: 'left' }, ctx)).textAlignHorizontal).toBe('LEFT');
+    expect((await createTextNode({ ...shape, characters: 'متن' }, ctx)).textAlignHorizontal).toBe('RIGHT');
   });
 
   it('warns once per substitution and shares in-flight and fallback loads', async () => {

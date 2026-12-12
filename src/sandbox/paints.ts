@@ -1,5 +1,4 @@
 import type { PenpotBlur, PenpotFill, PenpotShape, PenpotShadow, PenpotStroke } from '../shared/penpot';
-import type { PenpotDocument } from '../shared/penpot';
 import { fillToPaint, strokeToPaint } from '../shared/convert/paint';
 import { parseHexColor, penpotColorValue } from '../shared/convert/color';
 import type { WarningCollector } from '../shared/convert/warnings';
@@ -132,19 +131,3 @@ export function applyEffects(node: SceneNode, shadow: PenpotShadow[] | undefined
   }
 }
 
-/** Pre-register all media images with Figma, returning id → hash map. */
-export function registerImages(doc: PenpotDocument, warnings: WarningCollector): Map<string, string> {
-  const hashById = new Map<string, string>();
-  for (const entry of new Set(doc.media.values())) {
-    if (!entry.contentType.startsWith('image/')) continue;
-    try {
-      const image = figma.createImage(entry.bytes);
-      for (const id of entry.ids) {
-        hashById.set(id, image.hash);
-      }
-    } catch (err) {
-      warnings.add(`Failed to register image "${entry.name ?? entry.ids[0]}": ${String(err)}`);
-    }
-  }
-  return hashById;
-}

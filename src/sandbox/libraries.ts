@@ -26,6 +26,12 @@ export async function createVariables(fileData: PenpotFileData, warnings: Warnin
   const { variables } = planVariables(fileData.tokens);
   const result = new Map<string, Variable>();
   let collections: Map<string, VariableCollection> | undefined;
+  const existing = new Map<string, Variable>();
+  if (variables.length && figma.variables.getLocalVariablesAsync) {
+    for (const item of await figma.variables.getLocalVariablesAsync()) {
+      existing.set(`${item.variableCollectionId}:${item.name}:${item.resolvedType}`, item);
+    }
+  }
   for (const plan of variables) {
     if (plan.unresolved !== undefined) {
       warnings.add(`Skipped variable "${plan.path}": ${plan.unresolved}`);
@@ -45,7 +51,13 @@ export async function createVariables(fileData: PenpotFileData, warnings: Warnin
         warnings.add(`Variable collection "${name}" has no writable mode`);
         continue;
       }
-      variable = figma.variables.createVariable(sanitizeName(plan.name.replace(/\./g, '/')), collection, plan.type);
+      const variableName = sanitizeName(plan.name.replace(/\./g, '/'));
+      const match = existing.get(`${collection.id}:${variableName}:${plan.type}`);
+      if (match) {
+        result.set(plan.path, match);
+        continue;
+      }
+      variable = figma.variables.createVariable(variableName, collection, plan.type);
       const target = plan.alias && result.get(plan.alias);
       if (plan.alias && !target) warnings.add(`Variable "${plan.path}" lost alias to "${plan.alias}"; using resolved value`);
       if (target) {

@@ -1,258 +1,325 @@
-import type { PenpotDocument, PenpotShape } from '../shared/penpot';
-import type { ImportOptions, ImportProgress, ImportStats } from '../shared/messages';
-import { WarningCollector, type ImportWarning } from '../shared/convert/warnings';
+import type { ImportChunk, ImportProgress, ImportResult, ImportStats, LayerRecord } from '../shared/messages';
+import type { PenpotCell, PenpotShape } from '../shared/penpot';
+import { restoreLibrary } from '../shared/transfer';
 import { parseHexColor } from '../shared/convert/color';
 import { IDENTITY, invert, type Mat3 } from '../shared/convert/matrix';
-import { shapeGeometry, type Geometry } from '../shared/convert/transform';
-import { registerImages } from './paints';
-import { createNodeForShape, type ShapeContext } from './shapes';
-import { createVariables, createStyles } from './libraries';
+import { shapeGeometry } from '../shared/convert/transform';
+import { WarningCollector } from '../shared/convert/warnings';
+import { createStyles, createVariables } from './libraries';
+import { createNodeForShape, finishLayout, restoreLayout } from './shapes';
+import { preloadFonts } from './text';
 import { applyInteractions } from './prototype';
-
-export interface ImportResult {
-  success: boolean;
-  message?: string;
-  warnings: ImportWarning[];
-  stats: ImportStats;
-}
+import { Checkpoint } from './checkpoint';
 
 type Parent = BaseNode & ChildrenMixin;
-type ProgressFn = (progress: ImportProgress) => void;
-interface Layer {
-  shape: PenpotShape;
+type Start = Extract<ImportChunk, { kind: 'start' }>;
+interface OpenLayer {
   node: SceneNode;
-  geo: Geometry;
-  children: Layer[];
+  parent: Parent;
+  inverse: Mat3;
+  layout?: PenpotShape;
+  mask: boolean;
+  cells?: Map<string, PenpotCell>;
+  overrides?: readonly SceneNode[];
+  child: number;
+  expected: number;
+}
+interface Destination {
+  page: PageNode;
+  early: { index: number; node: SceneNode }[];
+  roots: number;
 }
 
-// Explicit lists determine stacking order. Parent-only links supplement them.
-function indexChildren(shapes: Map<string, PenpotShape>, root: string | undefined, warnings: WarningCollector) {
-  const children = new Map<string, PenpotShape[]>();
-  const linked = new Set<string>();
-  function link(parent: string, child: PenpotShape) {
-    if (linked.has(child.id) || child.id === root || parent === child.id) return;
-    linked.add(child.id);
-    const list = children.get(parent);
-    if (list) list.push(child);
-    else children.set(parent, [child]);
+export class ImportSession {
+  private readonly original = figma.currentPage;
+  private readonly checkpoint: Checkpoint;
+  private readonly warnings = new WarningCollector();
+  private readonly images = new Map<string, string>();
+  private readonly components = new Map<string, ComponentNode>();
+  private readonly colors = new Map<string, PaintStyle>();
+  private readonly variables = new Map<string, Variable>();
+  private readonly destinations = new Map<string, Destination>();
+  private readonly stack: OpenLayer[] = [];
+  private readonly targets = new Map<string, string>();
+  private readonly reactions: { nodeId: string; shape: PenpotShape }[] = [];
+  private readonly ctx = { warnings: this.warnings, resolveImage: (id: string) => this.images.get(id) ?? null };
+  private readonly stats: ImportStats = { pages: 0, nodes: 0, textNodes: 0, images: 0, components: 0, variables: 0, warnings: 0, instances: 0, failed: 0, restored: 0 };
+  private phase = 'libraries';
+  private step?: { current: number; total: number; message: string };
+  private page?: PageNode;
+  private layerName?: string;
+  private base = 0;
+  private deadline = Date.now() + 12;
+  private lastProgress = 0;
+  private wake?: () => void;
+  private paused = false;
+  cancelled = false;
+
+  constructor(private readonly start: Start, private readonly report: (p: ImportProgress) => void) {
+    this.checkpoint = new Checkpoint(start.key, start.options);
   }
-  for (const shape of shapes.values()) {
-    for (const id of shape.shapes ?? []) {
-      const child = shapes.get(id);
-      if (child) link(shape.id, child);
-      else warnings.add(`Missing child ${id} of "${shape.name}"`, shape);
+
+  control(action: 'pause' | 'resume' | 'cancel') {
+    this.paused = action === 'pause';
+    if (action === 'cancel') this.cancelled = true;
+    if (!this.paused) this.wake?.();
+  }
+
+  progress(): ImportProgress {
+    return { ...this.stats, phase: this.phase, page: this.page?.name, layer: this.phase === 'layers' ? this.layerName : undefined,
+      warnings: this.warnings.size, current: this.stats.nodes, total: this.start.total, ...this.step };
+  }
+
+  private async stage(phase: string, total: number, message: string) {
+    this.phase = phase;
+    this.step = { current: 0, total, message };
+    this.deadline = this.lastProgress = 0;
+    await this.yieldIfNeeded();
+  }
+
+  private async yieldIfNeeded() {
+    const now = Date.now();
+    if (now >= this.deadline || this.paused) {
+      this.checkpoint.flush();
+      if (now - this.lastProgress > 150) { this.report(this.progress()); this.lastProgress = now; }
+      await new Promise<void>(r => setTimeout(r, 0));
+      while (this.paused) await new Promise<void>(r => { this.wake = r; });
+      this.wake = undefined;
+      this.deadline = Date.now() + 12;
     }
+    if (this.cancelled) throw new Error('Cancelled');
   }
-  for (const shape of shapes.values()) {
-    if (shape.parentId && shapes.has(shape.parentId)) link(shape.parentId, shape);
-  }
-  return { children, linked };
-}
 
-// Only replace a copy if the entire instance tree matches. Structural overrides
-// cannot be applied inside Figma instances; retain the editable copy instead.
-async function linkCopy(copy: Layer, main: ComponentNode, ctx: ShapeContext, indices: Map<string, Map<string, number>>) {
-  const parent = copy.node.parent;
-  if (!parent || !('insertChild' in parent)) throw new Error('no instance container');
-  let order = indices.get(parent.id);
-  if (!order) {
-    order = new Map(parent.children.map((node, index) => [node.id, index]));
-    indices.set(parent.id, order);
-  }
-  const index = order.get(copy.node.id);
-  if (index === undefined) throw new Error('copy moved during import');
-  const instance = main.createInstance();
-  const matches = new Map<Layer, SceneNode>();
-  function match(layer: Layer, node: SceneNode): boolean {
-    if (layer !== copy && layer.node.type !== node.type) return false;
-    if (layer.shape.type === 'svg-raw' || layer.shape.type === 'path' && layer.shape.touched?.length) return false;
-    matches.set(layer, node);
-    if (layer === copy && !layer.children.length) return true;
-    const children = 'children' in node ? node.children : [];
-    return children.length === layer.children.length && layer.children.every((child, i) => match(child, children[i]));
-  }
-  try {
-    if (!match(copy, instance)) throw new Error('different child structure');
-    parent.insertChild(index, instance);
-    const before = ctx.warnings.size;
-    for (const [layer, node] of matches) {
-      await createNodeForShape(layer.shape, ctx, node.parent as Parent, layer.geo, layer.children.length > 0, node);
-    }
-    if (ctx.warnings.size !== before) throw new Error('unsupported instance overrides');
-    copy.node.remove();
-    for (const [layer, node] of matches) layer.node = node;
-  } catch (error) {
-    instance.remove();
-    throw error;
-  }
-}
-
-export async function importDocument(doc: PenpotDocument, options: ImportOptions, onProgress: ProgressFn = () => undefined): Promise<ImportResult> {
-  const warnings = new WarningCollector();
-  const stats: ImportStats = { pages: 0, nodes: 0, textNodes: 0, images: 0, components: 0, variables: 0, warnings: 0 };
-  const original = figma.currentPage;
-  const total = doc.files.reduce((n, file) => n + file.pages.length, 0);
-  onProgress({ phase: 'images', current: 0, total: 1, message: 'Registering images…' });
-  let hashes: Map<string, string>;
-  try {
-    hashes = registerImages(doc, warnings);
-  } catch (error) {
-    throw new Error(`registering images: ${String(error)}`);
-  }
-  stats.images = new Set(hashes.values()).size;
-  const ctx: ShapeContext = { resolveImage: id => hashes.get(id) ?? null, warnings };
-  const components = new Map<string, ComponentNode>();
-  const copies: Layer[] = [];
-  const interactive: Layer[] = [];
-  const targets = new Map<string, Layer>();
-  const referenced = new Set<string>();
-  if (!options.skipPrototype) {
-    for (const file of doc.files) for (const shapes of file.shapes.values()) {
-      for (const shape of shapes.values()) for (const interaction of shape.interactions ?? []) {
-        if (interaction.destination) referenced.add(interaction.destination);
+  private async close(depth: number) {
+    while (this.stack.length > depth) {
+      if (this.step && this.phase === 'layout') this.step.current = this.step.total - this.stack.length;
+      await this.yieldIfNeeded();
+      const layer = this.stack.pop()!;
+      if (layer.child !== layer.expected) throw new Error(`Incomplete subtree: ${layer.node.name}`);
+      if (layer.layout) {
+        try { finishLayout(layer.node, layer.layout); }
+        catch (error) { this.warnings.add(`Layout: ${String(error)}`, layer.layout); }
       }
     }
+    if (this.stack.length !== depth) throw new Error('Invalid traversal depth');
   }
-  let failures = 0;
 
-  async function importTree(shapes: Map<string, PenpotShape>, root: string | undefined, parent: Parent, mains: Map<string, string>) {
-    const { children, linked } = indexChildren(shapes, root, warnings);
-    const seen = new Set<string>();
-    if (root) seen.add(root);
-    async function visit(shape: PenpotShape, container: Parent, inverse: Mat3): Promise<Layer | undefined> {
-      if (seen.has(shape.id)) return;
-      seen.add(shape.id);
-      const geo = shapeGeometry(shape, inverse);
-      const list = children.get(shape.id) ?? [];
-      const mainId = mains.get(shape.id) ?? (shape.mainInstance || shape.type === 'component' ? shape.componentId ?? shape.id : undefined);
-      let node: SceneNode;
+  private async bind(node: SceneNode, shape: PenpotShape) {
+    const ref = shape.fills?.length === 1 && shape.fills[0].fillColorRefId;
+    const token = shape.appliedTokens?.fill;
+    try {
+      if (token && 'fills' in node && node.fills !== figma.mixed && node.fills.length === 1 && node.fills[0].type === 'SOLID') {
+        const variable = this.variables.get(token);
+        if (variable?.resolvedType === 'COLOR') {
+          node.fills = [figma.variables.setBoundVariableForPaint(node.fills[0], 'color', variable)];
+          return;
+        }
+        this.warnings.add(`Unresolved fill token ${token}; kept paint`, shape);
+      }
+      if (ref && 'setFillStyleIdAsync' in node && node.type !== 'TEXT') {
+        const style = this.colors.get(ref);
+        if (style) await node.setFillStyleIdAsync(style.id);
+        else this.warnings.add(`Unresolved fill style ${ref}; kept paint`, shape);
+      }
+    } catch (error) { this.warnings.add(`Style binding: ${String(error)}`, shape); }
+  }
+
+  private async layer(dest: Destination, item: LayerRecord, offset: number) {
+    const { shape, depth, children } = item;
+    if (this.stack.length !== depth) await this.close(depth);
+    const outer = this.stack[depth - 1];
+    const parent = outer?.parent ?? dest.page;
+    const index = outer ? outer.child++ : dest.roots++;
+    const geo = shapeGeometry(shape, outer?.inverse);
+    const restored = await this.checkpoint.lookup(offset, parent);
+    const inherited = outer?.overrides?.[index];
+    if (outer?.overrides && !inherited) throw new Error(`Native instance structure changed at ${shape.name}`);
+    let node: SceneNode;
+    let failed = !!shape.importError || this.checkpoint.failed(offset);
+    if (shape.importError) this.warnings.add(shape.importError, shape);
+    if (restored) {
+      this.stats.restored++;
+      node = restored;
+      if (failed && !shape.importError) this.warnings.add('Recovered a previously failed layer', shape);
+    } else {
+      let existing = inherited;
       try {
-        const main = mainId && !options.skipLibraries ? figma.createComponent() : undefined;
-        node = await createNodeForShape(shape, ctx, container, geo, list.length > 0, main);
+        if (!existing && item.main) existing = figma.createComponent();
+        if (!existing && item.instance) {
+          const main = this.components.get(item.instance);
+          if (main && !this.stack.some(s => s.node.id === main.id)) existing = main.createInstance();
+          else this.warnings.add('Missing or recursive component; kept editable layers', shape);
+        }
+        node = await createNodeForShape(shape, this.ctx, parent, geo, !!children, existing);
       } catch (error) {
-        failures++;
-        warnings.add(`Failed to import "${shape.name}": ${String(error)}; preserved as frame`, shape);
-        node = await createNodeForShape({ ...shape, type: 'group' }, ctx, container, geo, list.length > 0);
-      }
-      const layer: Layer = { shape, node, geo, children: [] };
-      stats.nodes++;
-      if (node.type === 'TEXT') stats.textNodes++;
-      if (node.type === 'COMPONENT') {
-        stats.components++;
-        components.set(mainId ?? shape.id, node);
-        components.set(shape.id, node);
-      }
-      if (!options.skipPrototype) {
-        if (referenced.has(shape.id)) targets.set(shape.id, layer);
-        if (shape.interactions?.length) interactive.push(layer);
-      }
-      if (stats.nodes % 500 === 0) {
-        // Figma's ES2018 sandbox has no Promise.withResolvers or scheduler.yield.
-        onProgress({ phase: 'pages', current: stats.pages, total, message: `Imported ${stats.nodes} layers…` });
-        await new Promise<void>(resolve => setTimeout(resolve, 0));
-      }
-      if (list.length && 'appendChild' in node) {
-        const local = invert(geo.world) ?? IDENTITY;
-        if (shape.layoutFlexDir?.endsWith('-reverse')) list.reverse();
-        for (const child of list) {
-          const result = await visit(child, node, local);
-          if (result) layer.children.push(result);
+        failed = true;
+        this.warnings.add(`Failed to import "${shape.name}": ${String(error)}`, shape);
+        if (inherited) node = inherited;
+        else {
+          existing?.remove();
+          node = await createNodeForShape({ ...shape, type: 'group' }, this.ctx, parent, geo, !!children);
         }
-        if ('layoutMode' in node && node.layoutMode === 'GRID' && shape.layoutGridCells) {
-          const byId = new Map(layer.children.map(child => [child.shape.id, child.node]));
-          for (const cell of Object.values(shape.layoutGridCells)) {
-            const item = byId.get(cell.shapes[0]);
-            if (!item || !('setGridChildPosition' in item)) continue;
-            try {
-              item.setGridChildPosition(cell.row - 1, cell.column - 1);
-              item.gridRowSpan = cell.rowSpan;
-              item.gridColumnSpan = cell.columnSpan;
-            } catch (err) {
-              warnings.add(`Grid position of "${item.name}": ${String(err)}`, shape);
-            }
+      }
+      this.checkpoint.record(node, failed);
+      if (!this.start.options.skipLibraries && (shape.appliedTokens?.fill || shape.fills?.[0]?.fillColorRefId)) await this.bind(node, shape);
+    }
+    const defer = restored ? restoreLayout(node, parent, shape, geo) : shape.layout === 'flex';
+    if (failed) this.stats.failed++;
+    if (item.early !== undefined) dest.early.push({ index: item.early, node });
+    if (node.type === 'COMPONENT') {
+      this.stats.components++;
+      this.components.set(shape.id, node);
+      if (item.main) this.components.set(item.main, node);
+    }
+    if (node.type === 'INSTANCE') this.stats.instances++;
+    if (node.type === 'TEXT') this.stats.textNodes++;
+    if (item.target) this.targets.set(shape.id, node.id);
+    if (!this.start.options.skipPrototype && shape.interactions?.length) {
+      this.reactions.push({ nodeId: node.id, shape: { id: shape.id, name: shape.name, type: shape.type, interactions: shape.interactions } });
+    }
+    if (outer) {
+      const cell = outer.cells?.get(shape.id);
+      try {
+        if (outer.mask && index === 0 && 'isMask' in node) node.isMask = true;
+        if (cell && 'setGridChildPosition' in node) {
+          node.setGridChildPosition(cell.row - 1, cell.column - 1);
+          node.gridRowSpan = cell.rowSpan;
+          node.gridColumnSpan = cell.columnSpan;
+        }
+      } catch (error) { this.warnings.add(`Child layout: ${String(error)}`, shape); }
+    }
+    if (children || shape.layout === 'flex') {
+      let cells: Map<string, PenpotCell> | undefined;
+      if (shape.layoutGridCells && 'layoutMode' in node && node.layoutMode === 'GRID') {
+        cells = new Map();
+        for (const cell of Object.values(shape.layoutGridCells)) cells.set(cell.shapes[0], cell);
+      }
+      if (children && !('appendChild' in node)) this.warnings.add('Non-container children moved to nearest container', shape);
+      this.stack.push({ node, parent: 'appendChild' in node ? node : parent, inverse: 'appendChild' in node ? invert(geo.world) ?? IDENTITY : outer?.inverse ?? IDENTITY,
+        layout: defer ? shape : undefined, mask: !!shape.maskedGroup, cells, child: 0, expected: children,
+        overrides: (inherited || node.type === 'INSTANCE') && 'children' in node ? node.children : undefined });
+    }
+    this.stats.nodes++;
+  }
+
+  async consume(chunk: Exclude<ImportChunk, Start>) {
+    await this.yieldIfNeeded();
+    switch (chunk.kind) {
+      case 'library': {
+        const file = restoreLibrary(chunk.library);
+        const vars = await createVariables(file, this.warnings);
+        this.stats.variables += vars.size;
+        for (const [path, variable] of vars) {
+          this.variables.set(path, variable);
+          this.variables.set(variable.name.replace(/\//g, '.'), variable);
+        }
+        const styles = await createStyles(file, this.warnings, this.ctx.resolveImage);
+        for (const [id, style] of styles.color) this.colors.set(id, style);
+        break;
+      }
+      case 'page': {
+        const meta = chunk.page;
+        const page = await this.checkpoint.page(meta.id, () => {
+          if (this.start.options.createPages === false) return this.original;
+          const created = figma.createPage();
+          created.name = meta.name;
+          const bg = parseHexColor(meta.background);
+          if (bg) created.backgrounds = [{ type: 'SOLID', color: { r: bg.r, g: bg.g, b: bg.b }, opacity: bg.a }];
+          return created;
+        });
+        if (!this.destinations.size && this.start.options.createPages === false) this.base = this.checkpoint.base(page);
+        this.destinations.set(meta.id, { page, early: [], roots: 0 });
+        this.stats.pages++;
+        break;
+      }
+      case 'warnings': this.warnings.merge(chunk.warnings, chunk.count); break;
+      case 'media': {
+        const entry = chunk.entry;
+        try {
+          const hash = figma.createImage(entry.bytes).hash;
+          for (const id of entry.ids) this.images.set(id, hash);
+          this.stats.images++;
+        } catch (error) { this.warnings.add(`Failed to register image ${entry.name ?? entry.ids[0]}: ${String(error)}`); }
+        break;
+      }
+      case 'layers': {
+        this.phase = 'layers';
+        const dest = this.destinations.get(chunk.pageId);
+        if (!dest) throw new Error(`Unknown destination ${chunk.pageId}`);
+        if (this.page !== dest.page) {
+          await this.close(0);
+          this.page = dest.page;
+          if (figma.currentPage.id !== this.page.id) {
+            await this.stage('page', 0, `Opening ${this.page.name}…`);
+            await figma.setCurrentPageAsync(this.page);
           }
         }
-        const first = layer.children[0]?.node;
-        if (shape.maskedGroup && first && 'isMask' in first) first.isMask = true;
-        if (shape.layout === 'flex' && 'layoutSizingHorizontal' in node) {
-          if (shape.layoutItemHSizing === 'auto') node.layoutSizingHorizontal = 'HUG';
-          if (shape.layoutItemVSizing === 'auto') node.layoutSizingVertical = 'HUG';
+        this.checkpoint.begin();
+        if (chunk.records.some(r => r.shape.type === 'text')) {
+          this.phase = 'fonts';
+          this.step = { current: this.stats.nodes, total: this.start.total, message: `Loading fonts for ${dest.page.name}…` };
+          this.report(this.progress());
+          await preloadFonts(chunk.records.map(r => r.shape), this.ctx);
         }
+        this.phase = 'layers';
+        this.step = undefined;
+        try {
+          for (let i = 0; i < chunk.records.length; i++) {
+            await this.yieldIfNeeded();
+            this.layerName = chunk.records[i].shape.name;
+            await this.layer(dest, chunk.records[i], i);
+          }
+        } finally { this.checkpoint.flush(); }
+        break;
       }
-      if (!mainId && !options.skipLibraries && (shape.componentId || shape.type === 'instance')) copies.push(layer);
-      return layer;
-    }
-    // The zero-id Penpot frame represents the infinite canvas, not a clipping frame.
-    if (root) for (const shape of children.get(root) ?? []) await visit(shape, parent, IDENTITY);
-    for (const shape of shapes.values()) if (!linked.has(shape.id) && shape.id !== root) await visit(shape, parent, IDENTITY);
-    for (const shape of shapes.values()) {
-      if (seen.has(shape.id)) continue;
-      warnings.add(`Recovered disconnected layer "${shape.name}" at page level`, shape);
-      await visit(shape, parent, IDENTITY);
+      case 'finish': {
+        await this.stage('layout', this.stack.length, 'Finishing open containers…');
+        await this.close(0);
+        let moves = 0;
+        for (const dest of this.destinations.values()) moves += dest.early.length * 2;
+        if (moves) await this.stage('order', moves, 'Restoring layer order…');
+        let base = this.base;
+        // Normalize even partially reordered pages before restoring source order.
+        for (const dest of this.destinations.values()) if (dest.early.length) {
+          this.page = dest.page;
+          await dest.page.loadAsync();
+          for (const { node } of dest.early) {
+            await this.yieldIfNeeded();
+            dest.page.appendChild(node);
+            this.step!.current++;
+          }
+        }
+        for (const dest of this.destinations.values()) {
+          if (this.start.options.createPages !== false) base = 0;
+          for (const { index, node } of dest.early.sort((a, b) => a.index - b.index)) {
+            await this.yieldIfNeeded();
+            this.page = dest.page;
+            dest.page.insertChild(base + index, node);
+            this.step!.current++;
+          }
+          base += dest.roots;
+        }
+        this.page = undefined;
+        if (this.reactions.length) await this.stage('prototype', this.reactions.length, 'Linking prototype interactions…');
+        for (const { nodeId, shape } of this.reactions) {
+          await this.yieldIfNeeded();
+          const node = await figma.getNodeByIdAsync(nodeId);
+          if (node && 'reactions' in node) await applyInteractions(node as SceneNode, shape, { warnings: this.warnings, nodeIdByShapeId: this.targets });
+          else this.warnings.add('Prototype source unavailable', shape);
+          this.step!.current++;
+        }
+        await this.stage('done', 0, 'Preparing import summary…');
+      }
     }
   }
 
-  try {
-    for (const file of doc.files) {
-      const mains = new Map<string, string>();
-      if (!options.skipLibraries) {
-        onProgress({ phase: 'libraries', current: stats.pages, total, message: `Importing libraries for "${file.meta.name}"…` });
-        stats.variables += (await createVariables(file, warnings)).size;
-        await createStyles(file, warnings, ctx.resolveImage);
-        for (const asset of file.components.values()) if (!asset.deleted && asset.mainInstanceId) mains.set(asset.mainInstanceId, asset.id);
-      }
-      for (const page of file.pages) {
-        onProgress({ phase: 'pages', current: stats.pages, total, message: `Importing page "${page.name}"…` });
-        let target = original;
-        if (options.createPages !== false) {
-          try {
-            const created = figma.createPage();
-            created.name = file.meta.name === page.name ? page.name : `${file.meta.name} / ${page.name}`;
-            await figma.setCurrentPageAsync(created);
-            target = created;
-          } catch (err) {
-            warnings.add(`Could not create page "${page.name}"; using original page: ${String(err)}`);
-          }
-        }
-        const bg = parseHexColor(page.background);
-        if (bg && target !== original) target.backgrounds = [{ type: 'SOLID', color: { r: bg.r, g: bg.g, b: bg.b }, opacity: bg.a }];
-        const shapes = file.shapes.get(page.id);
-        if (shapes) await importTree(shapes, file.pageRootIds.get(page.id), target, mains);
-        stats.pages++;
-      }
-      if (!options.skipLibraries) for (const asset of file.components.values()) {
-        if (asset.deleted || components.has(asset.id)) continue;
-        if (!asset.objects) {
-          warnings.add(`Missing definition for component "${asset.name ?? asset.id}"`);
-          continue;
-        }
-        const shapes = new Map(Object.entries(asset.objects));
-        const main = shapes.get(asset.id) ?? Array.from(shapes.values()).find(s => !s.parentId || !shapes.has(s.parentId));
-        if (main) await importTree(shapes, undefined, figma.currentPage, new Map([[main.id, asset.id]]));
-        else warnings.add(`No root for component "${asset.name ?? asset.id}"`);
-      }
-    }
-    const indices = new Map<string, Map<string, number>>();
-    for (const copy of copies) {
-      const main = components.get(copy.shape.componentId ?? copy.shape.shapeRef ?? '');
-      try {
-        if (!main) throw new Error('missing component definition');
-        await linkCopy(copy, main, ctx, indices);
-      } catch (err) {
-        warnings.add(`Kept "${copy.shape.name}" as editable layers: ${String(err)}`, copy.shape);
-      }
-    }
-    if (interactive.length) {
-      onProgress({ phase: 'prototype', current: 0, total: 1, message: 'Applying interactions…' });
-      const nodeIdByShapeId = new Map<string, string>();
-      for (const [id, layer] of targets) nodeIdByShapeId.set(id, layer.node.id);
-      for (const layer of interactive) await applyInteractions(layer.node, layer.shape, { warnings, nodeIdByShapeId });
-    }
-  } finally {
-    if (figma.currentPage !== original) await figma.setCurrentPageAsync(original);
+  result(): ImportResult {
+    this.checkpoint.flush();
+    const { stats, start } = this;
+    stats.warnings = this.warnings.size;
+    const success = !this.cancelled && stats.nodes === start.total && stats.pages === start.pages && !stats.failed;
+    const message = `${this.cancelled ? 'Cancelled' : 'Imported'} ${stats.nodes}/${start.total} layers across ${stats.pages} pages · ${stats.instances} instances · ${stats.warnings} warnings` +
+      (stats.failed ? `; ${stats.failed} failed` : '') + (stats.restored ? `; ${stats.restored} recovered` : '');
+    return { type: 'result', success, message, warnings: this.warnings.warnings, stats };
   }
-  stats.warnings = warnings.size;
-  const message = `Imported ${stats.nodes} nodes across ${stats.pages} pages with ${stats.warnings} warnings` + (failures ? `; ${failures} failed` : '');
-  onProgress({ phase: 'done', current: 1, total: 1, message });
-  return { success: !failures, message, warnings: warnings.warnings, stats };
 }

@@ -1,46 +1,48 @@
 import type { SandboxToUIMessage, UIToSandboxMessage } from '../shared/messages';
-import type { PenpotDocument } from '../shared/penpot';
-import { deserializePenpotDocument } from '../shared/transfer';
-import { importDocument } from './importer';
+import { ImportSession } from './importer';
 
-figma.showUI(__html__, { width: 420, height: 560, themeColors: true });
+figma.showUI(__html__, { width: 440, height: 660, themeColors: true });
 
-function post(message: SandboxToUIMessage): void {
-  figma.ui.postMessage(message);
-}
+function post(message: SandboxToUIMessage) { figma.ui.postMessage(message); }
 
-let importing = false;
+let active: ImportSession | undefined;
+let busy = false;
+let next = 0;
+
 figma.ui.onmessage = async (msg: UIToSandboxMessage) => {
-  if (importing) return;
-  if (msg.type === 'cancel') {
-    post({ type: 'result', success: false, message: 'Import cancelled', warnings: [], stats: { pages: 0, nodes: 0, textNodes: 0, images: 0, components: 0, variables: 0, warnings: 0 } });
+  if (msg.type !== 'chunk') {
+    active?.control(msg.type);
+    if (msg.type === 'cancel' && !busy) {
+      if (active) post(active.result());
+      else post({ type: 'error', message: 'Import cancelled' });
+      active = undefined;
+    }
     return;
   }
-
-  if (msg.type !== 'import') return;
-  importing = true;
-
-  try {
-    let decodedDocument: PenpotDocument;
-    try {
-      decodedDocument = deserializePenpotDocument(msg.document);
-    } catch (err) {
-      throw new Error(`decoding transferred document: ${err instanceof Error ? err.message : String(err)}`);
-    }
-
-    const result = await importDocument(decodedDocument, msg.options ?? {}, progress => {
-      post({ type: 'progress', progress });
-    });
-    post({
-      type: 'result',
-      success: result.success,
-      message: result.message,
-      warnings: result.warnings,
-      stats: result.stats
-    });
-  } catch (err) {
-    post({ type: 'error', message: err instanceof Error ? err.message : String(err) });
-  } finally {
-    importing = false;
+  const { chunk, id } = msg;
+  if (busy) {
+    active?.control('cancel');
+    return; // Only the in-flight handler may send the terminal response.
   }
+  if (active && (id !== next || chunk.kind === 'start')) {
+    active?.control('cancel');
+    active = undefined;
+    post({ type: 'error', message: 'Out-of-order import packet; reopen the same source to recover.' });
+    return;
+  }
+  busy = true;
+  try {
+    if (chunk.kind === 'start') active = new ImportSession(chunk, progress => post({ type: 'progress', progress }));
+    else if (!active) throw new Error('Import session not started');
+    else await active.consume(chunk);
+    next = id + 1;
+    if (active.cancelled || chunk.kind === 'finish') {
+      post(active.result());
+      active = undefined;
+    } else post({ type: 'ack', id, progress: active.progress() });
+  } catch (err) {
+    if (active?.cancelled) post(active.result());
+    else post({ type: 'error', message: err instanceof Error ? err.message : String(err) });
+    active = undefined;
+  } finally { busy = false; }
 };

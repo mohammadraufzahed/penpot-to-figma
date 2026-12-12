@@ -281,6 +281,7 @@ export interface PenpotLayoutPadding {
 }
 
 export interface PenpotShape {
+  importError?: string;
   id: Uuid;
   name: string;
   type: PenpotShapeType;
@@ -449,6 +450,7 @@ export interface PenpotTokensFile {
 }
 
 export interface PenpotMediaEntry {
+  importError?: string;
   /** Key used to resolve image references (media-id and/or storage object uuid). */
   ids: string[];
   bytes: Uint8Array;
