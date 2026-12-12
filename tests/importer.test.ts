@@ -190,6 +190,48 @@ describe('importDocument', () => {
     expect(result.warnings.some(warning => warning.message.includes('no usable path data'))).toBe(false);
   });
 
+
+  it('does not import boolean operands over the flattened boolean result', async () => {
+    const { pages } = installFigmaMock();
+    const doc = await parsePenpotFile(await buildFixture());
+    const pageId = doc.files[0]!.pages[0]!.id;
+    const shapes = doc.files[0]!.shapes.get(pageId)!;
+    const root = shapes.get('00000000-0000-0000-0000-000000000000')!;
+    shapes.set('bool-1', {
+      id: 'bool-1',
+      name: 'Subtraction',
+      type: 'bool',
+      x: 0,
+      y: 0,
+      width: 20,
+      height: 20,
+      selrect: { x: 0, y: 0, width: 20, height: 20 },
+      content: 'M0 0L20 0L20 20Z',
+      shapes: ['operand-1'],
+      fills: [{ fillColor: '#ff0000' }]
+    });
+    shapes.set('operand-1', {
+      id: 'operand-1',
+      name: 'Cutter',
+      type: 'rect',
+      x: 5,
+      y: 5,
+      width: 10,
+      height: 10,
+      fills: [{ fillColor: '#0000ff' }]
+    });
+    root.shapes = [...(root.shapes ?? []), 'bool-1'];
+
+    const result = await importDocument(doc, { createPages: true, skipLibraries: true, skipPrototype: true });
+    const rootNode = pages[1]!.children[0]!;
+    const boolNode = rootNode.children.find(child => child.name === 'Subtraction');
+
+    expect(result.success).toBe(true);
+    expect(boolNode).toBeDefined();
+    expect(boolNode!.children).toHaveLength(0);
+    expect(rootNode.children.some(child => child.name === 'Cutter')).toBe(false);
+  });
+
   it('clamps negative flex padding instead of rejecting the shape', async () => {
     const { pages } = installFigmaMock();
     const doc = await parsePenpotFile(await buildFixture());

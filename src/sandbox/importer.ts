@@ -1,6 +1,7 @@
 import type { PenpotDocument, PenpotFileData, PenpotShape } from '../shared/penpot';
 import type { ImportOptions, ImportProgress, ImportStats } from '../shared/messages';
 import { WarningCollector } from '../shared/convert/warnings';
+import { normalizePathSegments } from '../shared/convert/path';
 import { registerImages, type ImageResolver } from './paints';
 import { createNodeForShape, type ShapeContext } from './shapes';
 import { createVariables, createStyles, createComponents } from './libraries';
@@ -193,7 +194,8 @@ async function importChildren(
   nodeIdByShapeId: Map<string, string>,
   nodeByShapeId: Map<string, SceneNode>
 ): Promise<void> {
-  const childIds = parentShape.shapes ?? [];
+  const hasFlattenedBoolContent = parentShape.type === 'bool' && normalizePathSegments(parentShape.content).length > 0;
+  const childIds = hasFlattenedBoolContent ? [] : (parentShape.shapes ?? []);
 
   for (const childId of childIds) {
     const child = pageShapes.get(childId);
