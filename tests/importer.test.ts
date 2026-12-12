@@ -174,6 +174,7 @@ describe('importDocument', () => {
       x: 100,
       y: 100,
       selrect: { x: 100, y: 100, width: 30, height: 40 },
+      rotation: 90,
       content: 'M110 120L130 120L130 140Z',
       fills: [{ fillColor: '#ff0000', fillOpacity: 1 }]
     });
@@ -183,7 +184,9 @@ describe('importDocument', () => {
     const rootNode = pages[1]!.children[0]!;
 
     expect(result.success).toBe(true);
-    expect(rootNode.children.some(child => child.type === 'VECTOR')).toBe(true);
+    const vector = rootNode.children.find(child => child.type === 'VECTOR');
+    expect(vector).toBeDefined();
+    expect(vector!.rotation).toBeUndefined();
     expect(result.warnings.some(warning => warning.message.includes('no usable path data'))).toBe(false);
   });
 

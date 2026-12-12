@@ -145,6 +145,12 @@ export function createRectNode(shape: PenpotShape): RectangleNode {
 
 export function applyGeometry(node: SceneNode, shape: PenpotShape): void {
   const geo = shapeGeometry(shape);
+  if (shape.type === 'path' || shape.type === 'bool') {
+    // Penpot bakes transforms into path/bool point data; applying the shape
+    // rotation again would rotate the already-transformed coordinates twice.
+    geo.rotation = undefined;
+    geo.relativeTransform = undefined;
+  }
   if (node.type !== 'FRAME' && node.type !== 'GROUP' && node.type !== 'INSTANCE') {
     // Position handled by parent via x/y on the node itself for absolute children.
   }
