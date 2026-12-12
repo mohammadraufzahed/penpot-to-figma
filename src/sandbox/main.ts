@@ -9,13 +9,16 @@ function post(message: SandboxToUIMessage): void {
   figma.ui.postMessage(message);
 }
 
+let importing = false;
 figma.ui.onmessage = async (msg: UIToSandboxMessage) => {
+  if (importing) return;
   if (msg.type === 'cancel') {
     post({ type: 'result', success: false, message: 'Import cancelled', warnings: [], stats: { pages: 0, nodes: 0, textNodes: 0, images: 0, components: 0, variables: 0, warnings: 0 } });
     return;
   }
 
   if (msg.type !== 'import') return;
+  importing = true;
 
   try {
     let decodedDocument: PenpotDocument;
@@ -37,5 +40,7 @@ figma.ui.onmessage = async (msg: UIToSandboxMessage) => {
     });
   } catch (err) {
     post({ type: 'error', message: err instanceof Error ? err.message : String(err) });
+  } finally {
+    importing = false;
   }
 };

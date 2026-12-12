@@ -1,145 +1,139 @@
 import type { PenpotShape, PenpotTextSpan } from '../shared/penpot';
 import { parseTextShape, parseLineHeight, parseLetterSpacing, parseFontSize, parseFontWeight, normalizeFontStyle, normalizeTextCase, normalizeTextDecoration, normalizeTextAlign } from '../shared/convert/text';
-import { fillToPaint } from '../shared/convert/paint';
-import type { ImageResolver } from './paints';
-import type { ShapeContext } from './shapes';
 import type { WarningCollector } from '../shared/convert/warnings';
+import { resolveFills } from './paints';
+import type { ShapeContext } from './shapes';
 
-const FALLBACK_FONT: FontName = { family: 'Inter', style: 'Regular' };
-const loadedFonts = new Map<string, FontName>();
+const weights = ['Thin', 'Extra Light', 'Light', 'Regular', 'Medium', 'Semi Bold', 'Bold', 'Extra Bold', 'Black'];
 
-function fontKey(family: string, style: string): string {
-  return `${family}|${style}`;
+// One cache per import, shared by typography styles, text layers and instance overrides.
+interface FontCache {
+  loads: Map<string, Promise<FontName | null>>;
+  resolved: Map<string, Promise<FontName>>;
+}
+const fontCaches = new WeakMap<WarningCollector, FontCache>();
+
+function loadFont(cache: FontCache, family: string, style: string): Promise<FontName | null> {
+  const key = `${family}|${style}`;
+  let load = cache.loads.get(key);
+  if (!load) {
+    const font = { family, style };
+    load = figma.loadFontAsync(font).then(() => font, () => null);
+    cache.loads.set(key, load);
+  }
+  return load;
 }
 
-async function resolveFont(family: string | undefined, weight: string | number | undefined, style: string | undefined, warnings: WarningCollector, shape: PenpotShape): Promise<FontName> {
-  const fontFamily = family ?? 'Inter';
-  const fontWeight = parseFontWeight(weight) ?? 400;
-  const fontStyle = normalizeFontStyle(style);
-
-  // Map weight+style to a Figma font style name.
-  const styleName = fontStyle === 'italic' ? 'Italic' : weightToStyleName(fontWeight);
-  const key = fontKey(fontFamily, styleName);
-  const cached = loadedFonts.get(key);
+export function resolveFont(
+  family: string | undefined, weight: string | number | undefined, style: string | undefined,
+  warnings: WarningCollector, shape?: { id?: string; name?: string }
+): Promise<FontName> {
+  let cache = fontCaches.get(warnings);
+  if (!cache) {
+    cache = { loads: new Map(), resolved: new Map() };
+    fontCaches.set(warnings, cache);
+  }
+  const requested = family?.trim() || 'Inter';
+  const index = Math.round((parseFontWeight(weight) ?? 400) / 100) - 1;
+  const face = weights[Math.max(0, Math.min(index, weights.length - 1))];
+  const italic = normalizeFontStyle(style) === 'italic';
+  const variant = italic ? (face === 'Regular' ? 'Italic' : `${face} Italic`) : face;
+  const key = `${requested}|${variant}`;
+  const cached = cache.resolved.get(key);
   if (cached) return cached;
 
-  const candidates: FontName[] = [
-    { family: fontFamily, style: styleName },
-    { family: fontFamily, style: fontStyle === 'italic' ? 'Italic' : 'Regular' },
-    { family: fontFamily, style: 'Regular' },
-    FALLBACK_FONT
-  ];
-
-  for (const candidate of candidates) {
-    try {
-      await figma.loadFontAsync(candidate);
-      loadedFonts.set(key, candidate);
-      return candidate;
-    } catch {
-      // try next
+  const resolution = (async () => {
+    const exact = await loadFont(cache, requested, variant);
+    if (exact) return exact;
+    if (face.includes(' ')) {
+      const compact = await loadFont(cache, requested, variant.replace(face, face.replace(' ', '')));
+      if (compact) return compact;
     }
+    const fallback = (italic && await loadFont(cache, requested, face))
+      || (italic && await loadFont(cache, requested, 'Italic'))
+      || await loadFont(cache, requested, 'Regular')
+      || await loadFont(cache, 'Inter', 'Regular');
+    if (!fallback) throw new Error(`Cannot load "${requested}" (${variant}) or Inter Regular`);
+    warnings.add(`Font "${requested}" (${variant}) not available; using ${fallback.family} ${fallback.style}`, shape);
+    return fallback;
+  })();
+  cache.resolved.set(key, resolution);
+  return resolution;
+}
+
+function resizeText(node: TextNode, shape: PenpotShape): void {
+  const width = shape.width ?? shape.selrect?.width;
+  const height = shape.height ?? shape.selrect?.height;
+  const grow = String(shape.growType ?? 'fixed');
+  if (grow === 'auto-width' || grow === 'autoWidth' || width === undefined) {
+    node.textAutoResize = 'WIDTH_AND_HEIGHT';
+    return;
   }
-
-  warnings.add(`Font "${fontFamily}" (${styleName}) not available; using Inter Regular`, shape);
-  try {
-    await figma.loadFontAsync(FALLBACK_FONT);
-  } catch {
-    // last resort; Figma always has Inter in most files
-  }
-  loadedFonts.set(key, FALLBACK_FONT);
-  return FALLBACK_FONT;
+  // Resizing itself can change Figma's auto-resize mode. Restore it last.
+  node.resize(Math.max(0.01, width), Math.max(0.01, height ?? node.height));
+  node.textAutoResize = grow === 'auto-height' || grow === 'autoHeight' || height === undefined ? 'HEIGHT' : 'NONE';
 }
 
-function weightToStyleName(weight: number): string {
-  if (weight <= 100) return 'Thin';
-  if (weight <= 200) return 'ExtraLight';
-  if (weight <= 300) return 'Light';
-  if (weight <= 400) return 'Regular';
-  if (weight <= 500) return 'Medium';
-  if (weight <= 600) return 'SemiBold';
-  if (weight <= 700) return 'Bold';
-  if (weight <= 800) return 'ExtraBold';
-  return 'Black';
-}
-
-function spanFont(span: PenpotTextSpan): { family?: string; weight?: string | number; style?: string } {
-  return {
-    family: span.fontFamily,
-    weight: span.fontWeight,
-    style: span.fontStyle
-  };
-}
-
-/** Create a Figma TextNode from a Penpot text shape. */
-export async function createTextNode(shape: PenpotShape, ctx: ShapeContext): Promise<TextNode> {
-  const parsed = parseTextShape(shape);
-  const node = figma.createText();
+/** Create a text layer or update the editable text of an existing instance. */
+export async function createTextNode(shape: PenpotShape, ctx: ShapeContext, existing?: TextNode): Promise<TextNode> {
+  const { text, runs, paragraphs, verticalAlign } = parseTextShape(shape);
+  const defaults: Partial<PenpotTextSpan> = shape;
+  const fonts = runs.length ? await Promise.all(runs.map(({ span }) => resolveFont(
+    span.fontFamily ?? defaults.fontFamily, span.fontWeight ?? defaults.fontWeight,
+    span.fontStyle ?? defaults.fontStyle, ctx.warnings, shape
+  ))) : [await resolveFont(defaults.fontFamily, defaults.fontWeight, defaults.fontStyle, ctx.warnings, shape)];
+  const node = existing ?? figma.createText();
+  node.fontName = fonts[0];
+  node.characters = text;
   node.name = shape.name ?? 'Text';
 
-  // Font must be loaded before setting characters.
-  const firstSpan = parsed.runs[0]?.span ?? ({} as PenpotTextSpan);
-  const baseFont = await resolveFont(firstSpan.fontFamily, firstSpan.fontWeight, firstSpan.fontStyle, ctx.warnings, shape);
-  node.fontName = baseFont;
-
-  // Grow type → auto-resize.
-  if (shape.growType === 'auto-width') node.textAutoResize = 'WIDTH_AND_HEIGHT';
-  else if (shape.growType === 'auto-height') node.textAutoResize = 'HEIGHT';
-  else node.textAutoResize = 'NONE';
-
-  node.characters = parsed.text;
-
-  // Base paragraph properties from shape-level defaults.
-  const defaultSize = parseFontSize(firstSpan.fontSize ?? shape.fontSize);
-  if (defaultSize) node.fontSize = defaultSize;
-
-  const lineHeight = parseLineHeight(firstSpan.lineHeight ?? shape.lineHeight);
-  if (lineHeight) node.lineHeight = lineHeight;
-
-  const letterSpacing = parseLetterSpacing(firstSpan.letterSpacing ?? shape.letterSpacing);
-  if (letterSpacing) node.letterSpacing = letterSpacing;
-
-  node.textAlignHorizontal = normalizeTextAlign(firstSpan.textAlign ?? shape.textAlign);
-
-  // Apply per-span styles.
-  for (const run of parsed.runs) {
-    const span = run.span;
-    const { start, end } = run;
-    if (end <= start) continue;
-
-    try {
-      const font = await resolveFont(span.fontFamily, span.fontWeight, span.fontStyle, ctx.warnings, shape);
-      node.setRangeFontName(start, end, font);
-    } catch {
-      // keep base font
-    }
-
-    const size = parseFontSize(span.fontSize);
-    if (size) node.setRangeFontSize(start, end, size);
-
-    const lh = parseLineHeight(span.lineHeight);
-    if (lh) node.setRangeLineHeight(start, end, lh);
-
-    const ls = parseLetterSpacing(span.letterSpacing);
-    if (ls) node.setRangeLetterSpacing(start, end, ls);
-
-    node.setRangeTextCase(start, end, normalizeTextCase(span.textTransform));
-    node.setRangeTextDecoration(start, end, normalizeTextDecoration(span.textDecoration));
-
-    if (span.fills && span.fills.length > 0) {
-      const paints: Paint[] = [];
-      for (const fill of span.fills) {
-        const imageHash = fill.fillImage ? ctx.resolveImage(fill.fillImage.id) : null;
-        const paint = fillToPaint(fill, 1, imageHash) as Paint | null;
-        if (paint) paints.push(paint);
-      }
-      if (paints.length > 0) node.setRangeFills(start, end, paints);
-    }
+  const first = runs[0]?.span ?? defaults;
+  const defaultSize = parseFontSize(shape.fontSize) ?? node.fontSize;
+  const size = parseFontSize(first.fontSize) ?? defaultSize;
+  const height = parseLineHeight(first.lineHeight ?? shape.lineHeight);
+  const spacing = parseLetterSpacing(first.letterSpacing ?? shape.letterSpacing);
+  const textCase = normalizeTextCase(first.textTransform ?? defaults.textTransform);
+  const decoration = normalizeTextDecoration(first.textDecoration ?? defaults.textDecoration);
+  if (typeof size === 'number') node.fontSize = size;
+  if (height) node.lineHeight = height;
+  if (spacing) node.letterSpacing = spacing;
+  node.textCase = textCase;
+  node.textDecoration = decoration;
+  const alignment = normalizeTextAlign(paragraphs[0]?.align ?? shape.textAlign);
+  node.textAlignHorizontal = alignment;
+  node.textAlignVertical = verticalAlign === 'bottom' ? 'BOTTOM' : verticalAlign === 'center' ? 'CENTER' : 'TOP';
+  if (paragraphs.some(p => normalizeTextAlign(p.align) !== alignment)) {
+    ctx.warnings.add('Mixed paragraph alignment is not supported by Figma; using the first paragraph’s alignment', shape);
   }
 
+  // An absent shape fill must not clear Figma's default text color or any range overrides.
+  if (shape.fills?.length) {
+    const paints = resolveFills(shape.fills, 1, ctx.resolveImage, ctx.warnings, shape);
+    if (paints.length) node.fills = paints;
+  }
+  for (let i = 0; i < runs.length; i++) {
+    const { span, start, end } = runs[i];
+    if (end <= start) continue;
+    if (fonts[i] !== fonts[0]) node.setRangeFontName(start, end, fonts[i]);
+    if (i > 0) {
+      const runSize = parseFontSize(span.fontSize) ?? defaultSize;
+      if (typeof runSize === 'number' && runSize !== size) node.setRangeFontSize(start, end, runSize);
+      if (span.lineHeight !== first.lineHeight) {
+        node.setRangeLineHeight(start, end, parseLineHeight(span.lineHeight ?? shape.lineHeight) ?? { unit: 'AUTO' });
+      }
+      if (span.letterSpacing !== first.letterSpacing) {
+        node.setRangeLetterSpacing(start, end, parseLetterSpacing(span.letterSpacing ?? shape.letterSpacing) ?? { unit: 'PIXELS', value: 0 });
+      }
+      const runCase = normalizeTextCase(span.textTransform ?? defaults.textTransform);
+      const runDecoration = normalizeTextDecoration(span.textDecoration ?? defaults.textDecoration);
+      if (runCase !== textCase) node.setRangeTextCase(start, end, runCase);
+      if (runDecoration !== decoration) node.setRangeTextDecoration(start, end, runDecoration);
+    }
+    if (span.fills?.length) {
+      const paints = resolveFills(span.fills, 1, ctx.resolveImage, ctx.warnings, shape);
+      if (paints.length) node.setRangeFills(start, end, paints);
+    }
+  }
+  resizeText(node, shape);
   return node;
-}
-
-/** Attach text-specific helpers used by the importer. */
-export function __setImageResolverForTests(resolve: ImageResolver): void {
-  void resolve;
 }

@@ -1,60 +1,35 @@
 import type { PenpotShape } from '../penpot';
-import { decomposeSimilarity, isIdentity, multiply, parseMatrix, translation, type Mat3 } from './matrix';
+import { IDENTITY, isIdentity, multiply, parseMatrix, rotation, type Mat3 } from './matrix';
 
-export interface FigmaGeometry {
-  x: number;
-  y: number;
+export interface Geometry {
   width: number;
   height: number;
-  rotation?: number;
-  relativeTransform?: Mat3;
-  flipX?: boolean;
-  flipY?: boolean;
+  world: Mat3;
+  local: Mat3;
 }
 
-/**
- * Resolve a Penpot shape's geometry into Figma node properties.
- *
- * Penpot stores x/y/width/height in parent space plus an optional transform
- * matrix (rotation/flip/scale). We prefer the simple path (x/y + rotation)
- * and fall back to a raw relativeTransform for non-similarity matrices.
- */
-export function shapeGeometry(shape: PenpotShape): FigmaGeometry {
+// Penpot stores selection boxes in page space and transforms around their centre.
+// Figma stores unit axes in parent space and scale in width/height.
+export function shapeGeometry(shape: PenpotShape, parentInverse: Mat3 = IDENTITY): Geometry {
   const x = shape.x ?? shape.selrect?.x ?? 0;
   const y = shape.y ?? shape.selrect?.y ?? 0;
-  const width = shape.width ?? shape.selrect?.width ?? 0;
-  const height = shape.height ?? shape.selrect?.height ?? 0;
-
-  const matrix = parseMatrix(shape.transform);
-  if (isIdentity(matrix)) {
-    return { x, y, width, height, rotation: shape.rotation };
-  }
-
-  // If the matrix is a similarity transform, decompose to rotation/flip.
-  const decomposed = decomposeSimilarity(matrix);
-  if (decomposed) {
-    return {
-      x,
-      y,
-      width,
-      height,
-      rotation: shape.rotation ?? decomposed.rotation,
-      flipX: decomposed.flipX,
-      flipY: decomposed.flipY
-    };
-  }
-
-  // Non-similarity: use the raw matrix as relativeTransform (translation
-  // folded in). Figma's relativeTransform includes position, so compose
-  // T(x, y) ∘ matrix.
-  const relativeTransform = multiply(translation(x, y), matrix);
-  return { x, y, width, height, relativeTransform };
+  const w = shape.width ?? shape.selrect?.width ?? 0;
+  const h = shape.height ?? shape.selrect?.height ?? 0;
+  let m = parseMatrix(shape.transform);
+  if (isIdentity(m) && shape.rotation) m = rotation(shape.rotation);
+  const sx = Math.hypot(m.a, m.b) || 1;
+  const sy = Math.hypot(m.c, m.d) || 1;
+  const fx = shape.flipX ? -1 : 1;
+  const fy = shape.flipY ? -1 : 1;
+  const world = {
+    a: m.a * fx / sx, b: m.b * fx / sx, c: m.c * fy / sy, d: m.d * fy / sy,
+    e: x + w / 2 + m.e - (m.a * fx * w + m.c * fy * h) / 2,
+    f: y + h / 2 + m.f - (m.b * fx * w + m.d * fy * h) / 2
+  };
+  return { width: w * sx, height: h * sy, world, local: multiply(parentInverse, world) };
 }
 
-export function blendModeToFigma(mode: string | undefined): string {
-  if (!mode) return 'NORMAL';
-  const normalized = mode.replace(/-/g, '_').toUpperCase();
-  const allowed = new Set([
+const blendModes = new Set([
     'NORMAL',
     'DARKEN',
     'MULTIPLY',
@@ -72,8 +47,13 @@ export function blendModeToFigma(mode: string | undefined): string {
     'COLOR',
     'LUMINOSITY',
     'PASS_THROUGH'
-  ]);
-  return allowed.has(normalized) ? normalized : 'NORMAL';
+]);
+
+export function blendModeToFigma(mode: string): BlendMode {
+  if (mode === 'darken-only') return 'DARKEN';
+  if (mode === 'lighten-only') return 'LIGHTEN';
+  const normalized = mode.replace(/-/g, '_').toUpperCase();
+  return blendModes.has(normalized) ? normalized as BlendMode : 'NORMAL';
 }
 
 export function constraintsToFigma(horizontal: string | undefined, vertical: string | undefined) {

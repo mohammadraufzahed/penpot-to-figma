@@ -243,6 +243,7 @@ export interface PenpotInteraction {
     | 'prev-screen'
     | 'open-url';
   eventType?: PenpotEventType;
+  delay?: number;
   destination?: Uuid;
   preserveScroll?: boolean;
   animation?: PenpotAnimation;
@@ -257,6 +258,19 @@ export interface PenpotInteraction {
 export interface PenpotLayoutGap {
   rowGap?: number;
   columnGap?: number;
+}
+
+export interface PenpotTrack {
+  type: 'fixed' | 'flex' | 'auto' | 'percent';
+  value?: number;
+}
+
+export interface PenpotCell {
+  row: number;
+  column: number;
+  rowSpan: number;
+  columnSpan: number;
+  shapes: Uuid[];
 }
 
 export interface PenpotLayoutPadding {
@@ -280,6 +294,9 @@ export interface PenpotShape {
   transform?: PenpotMatrix | number[];
   transformInverse?: PenpotMatrix | number[];
   rotation?: number;
+  flipX?: boolean;
+  flipY?: boolean;
+  maskedGroup?: boolean;
   parentId?: Uuid;
   frameId?: Uuid;
   shapes?: Uuid[];
@@ -345,14 +362,17 @@ export interface PenpotShape {
   layoutAlignContent?: string;
   layoutAlignItems?: string;
   layoutGridDir?: 'row' | 'column';
+  layoutGridRows?: PenpotTrack[];
+  layoutGridColumns?: PenpotTrack[];
+  layoutGridCells?: Record<Uuid, PenpotCell>;
   layoutItemMarginType?: 'simple' | 'multiple';
   layoutItemMargin?: { m1?: number; m2?: number; m3?: number; m4?: number };
   layoutItemMinH?: number;
   layoutItemMaxH?: number;
   layoutItemMinW?: number;
   layoutItemMaxW?: number;
-  layoutItemH_Sizing?: 'fill' | 'fix' | 'auto';
-  layoutItemV_Sizing?: 'fill' | 'fix' | 'auto';
+  layoutItemHSizing?: 'fill' | 'fix' | 'auto';
+  layoutItemVSizing?: 'fill' | 'fix' | 'auto';
   layoutItemAlignSelf?: 'start' | 'end' | 'center' | 'stretch';
   layoutItemAbsolute?: boolean;
   layoutItemZIndex?: number;

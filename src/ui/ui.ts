@@ -1,6 +1,5 @@
 import { parsePenpotFile } from '../shared/parser';
-import { serializePenpotDocument } from '../shared/transfer';
-import type { PenpotDocument } from '../shared/penpot';
+import { serializePenpotDocument, type TransferPenpotDocument } from '../shared/transfer';
 import type { ImportOptions, SandboxToUIMessage } from '../shared/messages';
 
 const dropzone = document.getElementById('dropzone') as HTMLLabelElement;
@@ -13,7 +12,17 @@ const optPages = document.getElementById('optPages') as HTMLInputElement;
 const optLibraries = document.getElementById('optLibraries') as HTMLInputElement;
 const optPrototype = document.getElementById('optPrototype') as HTMLInputElement;
 
-let parsedDoc: PenpotDocument | null = null;
+let parsedDoc: TransferPenpotDocument | null = null;
+let selection: AbortController | undefined;
+let importing = false;
+
+function setImporting(active: boolean): void {
+  importing = active;
+  importBtn.disabled = active || !parsedDoc;
+  fileInput.disabled = active;
+  dropzone.setAttribute('aria-disabled', String(active));
+  optPages.disabled = optLibraries.disabled = optPrototype.disabled = active;
+}
 
 function setStatus(msg: string): void {
   statusEl.textContent = msg;
@@ -60,7 +69,7 @@ fileInput.addEventListener('change', () => {
 for (const eventName of ['dragenter', 'dragover']) {
   dropzone.addEventListener(eventName, e => {
     e.preventDefault();
-    dropzone.classList.add('dragover');
+    if (!importing) dropzone.classList.add('dragover');
   });
 }
 dropzone.addEventListener('dragleave', () => dropzone.classList.remove('dragover'));
@@ -82,83 +91,100 @@ dropzone.addEventListener('drop', e => {
 });
 
 importBtn.addEventListener('click', () => {
-  if (!parsedDoc) return;
+  if (!parsedDoc || importing) return;
   const options: ImportOptions = {
     createPages: optPages.checked,
     skipLibraries: !optLibraries.checked,
     skipPrototype: !optPrototype.checked
   };
-  importBtn.disabled = true;
+  setImporting(true);
+  showWarnings([]);
   setStatus('Importing…');
   setProgress(0);
   try {
-    parent.postMessage({ pluginMessage: { type: 'import', document: serializePenpotDocument(parsedDoc), options } }, '*');
+    parent.postMessage({ pluginMessage: { type: 'import', document: parsedDoc, options } }, '*');
   } catch (err) {
-    importBtn.disabled = false;
+    setImporting(false);
     setStatus(`Error sending import: ${err instanceof Error ? err.message : String(err)}`);
   }
 });
 
 window.onmessage = (event: MessageEvent) => {
   const msg = event.data?.pluginMessage as SandboxToUIMessage | undefined;
-  if (!msg) return;
+  if (!importing || !msg) return;
 
   if (msg.type === 'progress') {
     const { current, total, message } = msg.progress;
     setProgress(total > 0 ? current / total : 0);
     setStatus(message ?? `${msg.progress.phase} ${current}/${total}`);
   } else if (msg.type === 'result') {
-    importBtn.disabled = false;
+    setImporting(false);
     setProgress(1);
     setStatus(msg.message ?? (msg.success ? 'Import complete' : 'Import failed'));
     showWarnings(msg.warnings ?? []);
   } else if (msg.type === 'error') {
-    importBtn.disabled = false;
+    setImporting(false);
+    setProgress(0);
     setStatus(`Error: ${msg.message}`);
   }
 };
 
 async function handleFile(file: File): Promise<void> {
+  if (importing) return;
+  selection?.abort();
+  selection = new AbortController();
+  const { signal } = selection;
+  parsedDoc = null;
+  importBtn.disabled = true;
+  showWarnings([]);
   setStatus('Parsing .penpot file…');
   setProgress(0.1);
   try {
     const buffer = await file.arrayBuffer();
-    const doc = await parsePenpotFile(buffer);
-    await convertWebpImages(doc);
-    parsedDoc = doc;
+    if (signal.aborted) return;
+    const doc = await parsePenpotFile(buffer, signal);
+    if (signal.aborted) return;
+    const transfer = serializePenpotDocument(doc);
+    await convertImages(transfer, signal);
+    if (signal.aborted) return;
+    parsedDoc = transfer;
     importBtn.disabled = false;
-    const fileCount = doc.files.length;
-    const pageCount = doc.files.reduce((sum, f) => sum + f.pages.length, 0);
-    const mediaCount = doc.media.size;
-    setStatus(`Ready: ${fileCount} file(s), ${pageCount} page(s), ${mediaCount} media item(s)`);
+    const pageCount = transfer.files.reduce((sum, f) => sum + f.pages.length, 0);
+    setStatus(`Ready: ${transfer.files.length} file(s), ${pageCount} page(s), ${transfer.media.length} media item(s)`);
     setProgress(0);
   } catch (err) {
+    if (signal.aborted) return;
+    setProgress(0);
     setStatus(`Failed to parse: ${err instanceof Error ? err.message : String(err)}`);
-    parsedDoc = null;
-    importBtn.disabled = true;
   }
 }
 
-/** Figma createImage doesn't support WebP; convert to PNG via canvas in the UI iframe. */
-async function convertWebpImages(doc: PenpotDocument): Promise<void> {
-  for (const entry of doc.media.values()) {
-    if (entry.contentType !== 'image/webp') continue;
+/** Rasterize unsupported image paints once per storage object, not once per alias. */
+async function convertImages(doc: TransferPenpotDocument, signal: AbortSignal): Promise<void> {
+  for (const entry of doc.media) {
+    if (signal.aborted) return;
+    if (entry.contentType !== 'image/webp' && entry.contentType !== 'image/svg+xml') continue;
+    const blob = new Blob([entry.bytes as BlobPart], { type: entry.contentType });
+    const url = URL.createObjectURL(blob);
     try {
-      const blob = new Blob([entry.bytes as unknown as BlobPart], { type: 'image/webp' });
-      const bitmap = await createImageBitmap(blob);
+      const image = new Image();
+      image.src = url;
+      await image.decode();
+      if (signal.aborted) return;
       const canvas = document.createElement('canvas');
-      canvas.width = bitmap.width;
-      canvas.height = bitmap.height;
+      canvas.width = image.naturalWidth;
+      canvas.height = image.naturalHeight;
       const ctx = canvas.getContext('2d');
       if (!ctx) continue;
-      ctx.drawImage(bitmap, 0, 0);
-      const pngBlob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'));
-      if (!pngBlob) continue;
-      const pngBytes = new Uint8Array(await pngBlob.arrayBuffer());
-      entry.bytes = pngBytes;
+      ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+      const png = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'));
+      if (!png) continue;
+      entry.bytes = new Uint8Array(await png.arrayBuffer());
       entry.contentType = 'image/png';
     } catch {
-      // Leave as-is; sandbox will skip with warning.
+      // Keep the original bytes for the sandbox to try and report if unsupported.
+    } finally {
+      URL.revokeObjectURL(url);
     }
   }
 }

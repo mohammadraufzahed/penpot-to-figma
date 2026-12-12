@@ -1,38 +1,13 @@
 import type { PenpotFill, PenpotGradient, PenpotStroke } from '../penpot';
 import { parseHexColor } from './color';
-import { IDENTITY, applyToPoint, invert, multiply, rotation, scale, translation, type Mat3 } from './matrix';
 
-export interface FigmaGradientStop {
-  position: number;
-  color: { r: number; g: number; b: number };
-  opacity?: number;
-}
+export type FigmaPaint = SolidPaint | GradientPaint | ImagePaint;
 
-export type FigmaPaint =
-  | { type: 'SOLID'; color: { r: number; g: number; b: number }; opacity?: number; visible?: boolean }
-  | {
-      type: 'GRADIENT_LINEAR' | 'GRADIENT_RADIAL';
-      gradientTransform: Mat3;
-      gradientStops: FigmaGradientStop[];
-      opacity?: number;
-      visible?: boolean;
-    }
-  | {
-      type: 'IMAGE';
-      imageHash: string;
-      scaleMode: 'FILL' | 'FIT' | 'CROP' | 'TILE';
-      opacity?: number;
-      visible?: boolean;
-    };
-
-function stopsFromGradient(gradient: PenpotGradient, opacity: number): FigmaGradientStop[] {
+function stopsFromGradient(gradient: PenpotGradient): ColorStop[] {
   return (gradient.stops ?? []).map(stop => {
-    const color = parseHexColor(stop.color);
-    return {
-      position: Math.min(1, Math.max(0, stop.offset ?? 0)),
-      color: color ? { r: color.r, g: color.g, b: color.b } : { r: 0, g: 0, b: 0 },
-      opacity: (stop.opacity ?? 1) * opacity
-    };
+    const color = parseHexColor(stop.color) ?? { r: 0, g: 0, b: 0, a: 1 };
+    color.a *= stop.opacity ?? 1;
+    return { position: Math.min(1, Math.max(0, stop.offset ?? 0)), color };
   });
 }
 
@@ -52,58 +27,35 @@ export function gradientTransform(
   startY: number,
   endX: number,
   endY: number
-): { transform: Mat3; ok: boolean } {
+): Transform {
   const dx = endX - startX;
   const dy = endY - startY;
-  const len = Math.hypot(dx, dy);
-  if (len < 1e-9) {
-    return { transform: IDENTITY, ok: false };
-  }
+  const lengthSquared = dx * dx + dy * dy;
+  if (lengthSquared < 1e-18) return [[1, 0, 0], [0, 1, 0]];
 
-  if (kind === 'linear') {
-    const theta = Math.atan2(dy, dx);
-    // G = T(0, 0.5) ∘ Scale(1/len) ∘ Rot(-theta) ∘ T(-start)
-    const g = multiply(
-      translation(0, 0.5),
-      multiply(scale(1 / len, 1 / len), multiply(rotation((-theta * 180) / Math.PI), translation(-startX, -startY)))
-    );
-    return { transform: g, ok: true };
-  }
-
-  // radial: center -> (0.5, 0.5), distance(start, end) -> 0.5 along the axis
-  const theta = Math.atan2(dy, dx);
-  const radius = len;
-  if (radius < 1e-9) {
-    return { transform: IDENTITY, ok: false };
-  }
-  const g = multiply(
-    translation(0.5, 0.5),
-    multiply(scale(0.5 / radius, 0.5 / radius), multiply(rotation((-theta * 180) / Math.PI), translation(-startX, -startY)))
-  );
-  return { transform: g, ok: true };
+  // Project onto the gradient axis and its perpendicular, then offset the start.
+  const start = kind === 'radial' ? 0.5 : 0;
+  const factor = (1 - start) / lengthSquared;
+  const a = dx * factor;
+  const b = dy * factor;
+  return [[a, b, start - a * startX - b * startY], [(startY - endY) * factor, a, 0.5 + b * startX - a * startY]];
 }
 
-/** Sanity check helper (used by tests): apply transform to a point. */
-export function applyGradientTransform(t: Mat3, x: number, y: number): { x: number; y: number } {
-  return applyToPoint(t, x, y);
-}
-
-export function gradientToPaint(gradient: PenpotGradient, opacity: number): FigmaPaint | null {
-  const stops = stopsFromGradient(gradient, opacity);
+export function gradientToPaint(gradient: PenpotGradient, opacity: number): GradientPaint | null {
+  const stops = stopsFromGradient(gradient);
   if (stops.length === 0) return null;
-  const { transform, ok } = gradientTransform(
+  const transform = gradientTransform(
     gradient.type === 'radial' ? 'radial' : 'linear',
     gradient.startX ?? 0,
     gradient.startY ?? 0,
     gradient.endX ?? 1,
     gradient.endY ?? 0
   );
-  void ok;
   return {
     type: gradient.type === 'radial' ? 'GRADIENT_RADIAL' : 'GRADIENT_LINEAR',
     gradientTransform: transform,
     gradientStops: stops,
-    opacity: 1,
+    opacity,
     visible: true
   };
 }

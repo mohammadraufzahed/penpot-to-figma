@@ -137,6 +137,66 @@ describe('parsePenpotFile', () => {
     expect(Array.from(entry.bytes)).toEqual(Array.from(PNG_BYTES));
   });
 
+  it('retains rootless siblings and stable shape order across batches and sorts pages by index', async () => {
+    const zip = new JSZip();
+    const base = `files/${FILE_ID}`;
+    zip.file('manifest.json', JSON.stringify({
+      type: 'penpot/export-files', version: 1, files: [{ id: FILE_ID, name: 'Design', features: [] }]
+    }));
+    zip.file(`${base}/pages/${PAGE_ID}.json`, JSON.stringify({ id: PAGE_ID, name: 'Boards', index: 1 }));
+    zip.file(`${base}/pages/cover.json`, JSON.stringify({ id: 'cover', name: 'Cover', index: 0 }));
+    const ids = Array.from({ length: 35 }, (_, i) => `shape-${i}`);
+    for (const id of ids) {
+      zip.file(`${base}/pages/${PAGE_ID}/${id}.json`, JSON.stringify({
+        id, type: id === ids[0] ? 'frame' : 'rect', parentId: ROOT_FRAME_ID
+      }));
+    }
+    zip.file(`${base}/pages/${PAGE_ID}/thumbnails/bad.json`, 'not a shape');
+    zip.file(`${base}/tokens.json`, JSON.stringify({ $metadata: { tokenSetOrder: ['Core'] } }));
+    zip.file(`${base}/tokens-status.json`, JSON.stringify({ activeSets: ['Core'], activeThemes: ['Day'] }));
+    const doc = await parsePenpotFile(await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' }));
+    const file = doc.files[0];
+    expect(file.pages.map(page => page.name)).toEqual(['Cover', 'Boards']);
+    expect(file.pageRootIds.has(PAGE_ID)).toBe(false);
+    expect([...file.shapes.get(PAGE_ID)!.keys()]).toEqual(ids);
+    expect(file.shapes.get('cover')?.size).toBe(0);
+    expect(file.tokens?.$metadata).toEqual({ tokenSetOrder: ['Core'], activeSets: ['Core'], activeThemes: ['Day'] });
+  });
+
+  it('shares one image across files and excludes generated object thumbnails', async () => {
+    const zip = new JSZip();
+    const files = [{ id: FILE_ID, name: 'Design' }, { id: 'library', name: 'Library' }];
+    zip.file('manifest.json', JSON.stringify({ type: 'penpot/export-files', version: 1, files }));
+    zip.file('objects/preview.png', PNG_BYTES);
+    zip.file('objects/preview.json', JSON.stringify({ bucket: 'file-object-thumbnail', contentType: 'image/png' }));
+    zip.file(`objects/${MEDIA_STORAGE_ID}.bin`, PNG_BYTES);
+    zip.file(`objects/${MEDIA_STORAGE_ID}.json`, JSON.stringify({ 'content-type': 'IMAGE/PNG; charset=binary' }));
+    zip.file(`files/${FILE_ID}/media/${MEDIA_FILE_ID}.json`, JSON.stringify({ id: MEDIA_FILE_ID, mediaId: MEDIA_STORAGE_ID }));
+    zip.file('files/library/media/other.json', JSON.stringify({ id: 'other', 'media-id': MEDIA_STORAGE_ID }));
+    const doc = await parsePenpotFile(await zip.generateAsync({ type: 'uint8array' }));
+    const image = doc.media.get(MEDIA_STORAGE_ID)!;
+    expect(doc.media.has('preview')).toBe(false);
+    expect(image.ids).toEqual([MEDIA_STORAGE_ID, MEDIA_FILE_ID, 'other']);
+    expect(image.contentType).toBe('image/png');
+    expect(doc.media.get(MEDIA_FILE_ID)).toBe(image);
+    expect(doc.media.get('other')).toBe(image);
+  });
+
+  it('identifies the failing entry in a corrupt archive', async () => {
+    const zip = await JSZip.loadAsync(await buildFixture());
+    const path = `files/${FILE_ID}/pages/${PAGE_ID}/${RECT_ID}.json`;
+    zip.file(path, '{');
+    const bytes = await zip.generateAsync({ type: 'uint8array' });
+    await expect(parsePenpotFile(bytes)).rejects.toThrow(path);
+  });
+
+  it('rejects unsupported manifest versions rather than importing an empty document', async () => {
+    const zip = new JSZip();
+    zip.file('manifest.json', JSON.stringify({ type: 'penpot/export-files', version: 42, files: [{ id: FILE_ID }] }));
+    const bytes = await zip.generateAsync({ type: 'uint8array' });
+    await expect(parsePenpotFile(bytes)).rejects.toThrow('Unsupported Penpot manifest version: 42');
+  });
+
   it('rejects non-penpot files', async () => {
     const zip = new JSZip();
     zip.file('manifest.json', JSON.stringify({ type: 'something-else' }));

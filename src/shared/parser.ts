@@ -1,228 +1,149 @@
 import JSZip from 'jszip';
 import type {
-  PenpotColorAsset,
-  PenpotComponentAsset,
   PenpotDocument,
   PenpotFileData,
-  PenpotFileMedia,
   PenpotFileMeta,
   PenpotManifest,
   PenpotMediaEntry,
   PenpotPageMeta,
   PenpotShape,
   PenpotTokensFile,
-  PenpotTypographyAsset,
   Uuid
 } from './penpot';
 
 export const ROOT_FRAME_ID = '00000000-0000-0000-0000-000000000000';
 
-const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg']);
+const IMAGE_TYPES: Record<string, string> = {
+  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg',
+  gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml'
+};
 
-function isImageExtension(ext: string): boolean {
-  return IMAGE_EXTENSIONS.has(ext.toLowerCase());
-}
+type Entry = JSZip.JSZipObject;
 
-function contentTypeFromExtension(ext: string): string {
-  switch (ext.toLowerCase()) {
-    case 'png':
-      return 'image/png';
-    case 'jpg':
-    case 'jpeg':
-      return 'image/jpeg';
-    case 'gif':
-      return 'image/gif';
-    case 'webp':
-      return 'image/webp';
-    case 'svg':
-      return 'image/svg+xml';
-    default:
-      return 'application/octet-stream';
+async function readJson<T>(entry: Entry): Promise<T> {
+  try {
+    return JSON.parse(await entry.async('string')) as T;
+  } catch (err) {
+    throw new Error(`${entry.name}: ${err instanceof Error ? err.message : String(err)}`);
   }
 }
 
-async function readJson<T>(zip: JSZip, path: string): Promise<T | null> {
-  const file = zip.file(path);
-  if (!file) return null;
-  const text = await file.async('string');
-  return JSON.parse(text) as T;
+// Bound concurrent inflations and commit in ZIP order, not completion order.
+async function readEach<T>(entries: Entry[], read: (entry: Entry) => Promise<T>,
+  accept: (item: T) => void, signal?: AbortSignal): Promise<void> {
+  const batchSize = 16;
+  for (let i = 0; i < entries.length; i += batchSize) {
+    signal?.throwIfAborted();
+    const batch = entries.slice(i, i + batchSize);
+    for (const item of await Promise.all(batch.map(read))) accept(item);
+  }
 }
 
-async function readBytes(zip: JSZip, path: string): Promise<Uint8Array | null> {
-  const file = zip.file(path);
-  if (!file) return null;
-  return file.async('uint8array');
+interface ObjectMeta {
+  contentType?: string;
+  'content-type'?: string;
+  bucket?: string;
 }
 
-/**
- * Parse a `.penpot` (v3 ZIP) file into a PenpotDocument.
- * Works in the browser (UI iframe) and in Node (tests).
- */
-export async function parsePenpotFile(data: ArrayBuffer | Uint8Array | Blob): Promise<PenpotDocument> {
+/** Parse the v3 ZIP container (manifest version 1) in the UI or Node. */
+export async function parsePenpotFile(data: ArrayBuffer | Uint8Array | Blob, signal?: AbortSignal): Promise<PenpotDocument> {
   const zip = await JSZip.loadAsync(data);
-
-  const manifest = await readJson<PenpotManifest>(zip, 'manifest.json');
-  if (!manifest || manifest.type !== 'penpot/export-files') {
+  signal?.throwIfAborted();
+  const manifestEntry = zip.file('manifest.json');
+  const manifest = manifestEntry && await readJson<PenpotManifest>(manifestEntry);
+  if (manifest?.type !== 'penpot/export-files' || !Array.isArray(manifest.files) || !manifest.files.length ||
+      manifest.files.some(file => typeof file?.id !== 'string' || !file.id)) {
     throw new Error('Not a Penpot .penpot file (missing or invalid manifest.json)');
   }
+  if (manifest.version !== 1 && manifest.version !== 3) {
+    throw new Error(`Unsupported Penpot manifest version: ${manifest.version}`);
+  }
 
-  const media = new Map<string, PenpotMediaEntry>();
-
-  // --- objects/ : binary storage objects + metadata ---
-  const objectMeta = new Map<string, { contentType?: string }>();
-  for (const [path] of Object.entries(zip.files)) {
-    const match = /^objects\/([^/]+)\.json$/.exec(path);
-    if (match) {
-      const meta = await readJson<{ contentType?: string; 'content-type'?: string }>(zip, path);
-      if (meta) {
-        objectMeta.set(match[1] as string, {
-          contentType: meta.contentType ?? meta['content-type']
-        });
-      }
+  const directories = new Map<string, Entry[]>();
+  const objects: Entry[] = [];
+  for (const path in zip.files) {
+    const entry = zip.files[path];
+    if (entry.dir) continue;
+    const dir = path.slice(0, path.lastIndexOf('/'));
+    if (dir === 'objects') {
+      if (!path.endsWith('.json')) objects.push(entry);
+    } else if (path.startsWith('files/') && path.endsWith('.json')) {
+      const entries = directories.get(dir);
+      if (entries) entries.push(entry);
+      else directories.set(dir, [entry]);
     }
   }
 
-  for (const [path, file] of Object.entries(zip.files)) {
-    if (file.dir) continue;
-    const match = /^objects\/([^/]+)\.([A-Za-z0-9]+)$/.exec(path);
-    if (!match || match[2]?.toLowerCase() === 'json') continue;
-    const uuid = match[1] as string;
-    const ext = (match[2] as string).toLowerCase();
-    if (!isImageExtension(ext)) continue;
-    const bytes = await readBytes(zip, path);
-    if (!bytes) continue;
-    const meta = objectMeta.get(uuid);
-    const contentType = meta?.contentType ?? contentTypeFromExtension(ext);
-    const entry: PenpotMediaEntry = {
-      ids: [uuid],
-      bytes,
-      contentType,
-      name: uuid
-    };
-    media.set(uuid, entry);
+  async function readAssets<T extends { id: Uuid }>(dir: string, target: Map<Uuid, T>): Promise<void> {
+    await readEach(directories.get(dir) ?? [], readJson<T>, item => {
+      if (item?.id) target.set(item.id, item);
+    }, signal);
   }
 
   const files: PenpotFileData[] = [];
-
-  for (const manifestFile of manifest.files ?? []) {
-    const fileId = manifestFile.id;
-    const base = `files/${fileId}`;
-    const meta = (await readJson<PenpotFileMeta>(zip, `${base}.json`)) ?? {
-      id: fileId,
-      name: manifestFile.name
+  for (const { id, name } of manifest.files) {
+    signal?.throwIfAborted();
+    const base = `files/${id}`;
+    const meta = zip.file(`${base}.json`);
+    const file: PenpotFileData = {
+      meta: meta ? await readJson<PenpotFileMeta>(meta) : { id, name },
+      pages: [], shapes: new Map(), pageRootIds: new Map(),
+      components: new Map(), colors: new Map(), typographies: new Map(), media: new Map()
     };
-
-    // --- pages & shapes ---
-    const pages: PenpotPageMeta[] = [];
-    const shapes = new Map<Uuid, Map<Uuid, PenpotShape>>();
-    const pageRootIds = new Map<Uuid, Uuid>();
-
-    const pagePaths: string[] = [];
-    for (const path of Object.keys(zip.files)) {
-      const m = new RegExp(`^${base}/pages/([^/]+)\\.json$`).exec(path);
-      if (m) pagePaths.push(m[1] as string);
+    await readEach(directories.get(`${base}/pages`) ?? [], readJson<PenpotPageMeta>, page => file.pages.push(page), signal);
+    file.pages.sort((a, b) => (a.index ?? 0) - (b.index ?? 0));
+    for (const page of file.pages) {
+      const shapes = new Map<Uuid, PenpotShape>();
+      await readAssets(`${base}/pages/${page.id}`, shapes);
+      file.shapes.set(page.id, shapes);
+      if (shapes.has(ROOT_FRAME_ID)) file.pageRootIds.set(page.id, ROOT_FRAME_ID);
     }
 
-    for (const pageId of pagePaths) {
-      const pageMeta = await readJson<PenpotPageMeta>(zip, `${base}/pages/${pageId}.json`);
-      if (pageMeta) pages.push(pageMeta);
-
-      const shapeMap = new Map<Uuid, PenpotShape>();
-      const shapePrefix = `${base}/pages/${pageId}/`;
-      for (const path of Object.keys(zip.files)) {
-        if (!path.startsWith(shapePrefix)) continue;
-        const rest = path.slice(shapePrefix.length);
-        if (rest.includes('/')) continue; // skip thumbnails etc.
-        if (!rest.endsWith('.json')) continue;
-        const shape = await readJson<PenpotShape>(zip, path);
-        if (shape && shape.id) {
-          shapeMap.set(shape.id, shape);
-        }
-      }
-      shapes.set(pageId, shapeMap);
-      if (shapeMap.has(ROOT_FRAME_ID)) {
-        pageRootIds.set(pageId, ROOT_FRAME_ID);
-      } else {
-        // Fall back to the first frame-type shape as root.
-        for (const [id, shape] of shapeMap) {
-          if (shape.type === 'frame') {
-            pageRootIds.set(pageId, id);
-            break;
-          }
-        }
+    await readAssets(`${base}/components`, file.components);
+    await readAssets(`${base}/colors`, file.colors);
+    await readAssets(`${base}/typographies`, file.typographies);
+    await readAssets(`${base}/media`, file.media);
+    const tokens = zip.file(`${base}/tokens.json`);
+    if (tokens) {
+      file.tokens = await readJson<PenpotTokensFile>(tokens);
+      const status = zip.file(`${base}/tokens-status.json`);
+      if (status) {
+        const active = await readJson<PenpotTokensFile['$metadata']>(status);
+        file.tokens.$metadata = { ...file.tokens.$metadata, ...active };
       }
     }
-
-    pages.sort((a, b) => (a.index ?? 0) - (b.index ?? 0));
-
-    // --- libraries ---
-    const components = new Map<Uuid, PenpotComponentAsset>();
-    for (const path of Object.keys(zip.files)) {
-      const m = new RegExp(`^${base}/components/([^/]+)\\.json$`).exec(path);
-      if (m) {
-        const component = await readJson<PenpotComponentAsset>(zip, path);
-        if (component?.id) components.set(component.id, component);
-      }
-    }
-
-    const colors = new Map<Uuid, PenpotColorAsset>();
-    for (const path of Object.keys(zip.files)) {
-      const m = new RegExp(`^${base}/colors/([^/]+)\\.json$`).exec(path);
-      if (m) {
-        const color = await readJson<PenpotColorAsset>(zip, path);
-        if (color?.id) colors.set(color.id, color);
-      }
-    }
-
-    const typographies = new Map<Uuid, PenpotTypographyAsset>();
-    for (const path of Object.keys(zip.files)) {
-      const m = new RegExp(`^${base}/typographies/([^/]+)\\.json$`).exec(path);
-      if (m) {
-        const typography = await readJson<PenpotTypographyAsset>(zip, path);
-        if (typography?.id) typographies.set(typography.id, typography);
-      }
-    }
-
-    const tokens = await readJson<PenpotTokensFile>(zip, `${base}/tokens.json`);
-
-    // --- file media ---
-    const fileMedia = new Map<string, PenpotFileMedia>();
-    for (const path of Object.keys(zip.files)) {
-      const m = new RegExp(`^${base}/media/([^/]+)\\.json$`).exec(path);
-      if (m) {
-        const mediaRef = await readJson<PenpotFileMedia>(zip, path);
-        if (mediaRef?.id) fileMedia.set(mediaRef.id, mediaRef);
-      }
-    }
-
-    // Link file-media entries to storage objects and index bytes under both ids.
-    for (const fileMediaEntry of fileMedia.values()) {
-      const storageId = fileMediaEntry.mediaId;
-      const storageEntry = storageId ? media.get(storageId) : undefined;
-      if (storageEntry) {
-        // Index the bytes under the file-media id too, so fillImage.id resolves
-        // regardless of which id Penpot stored in the fill.
-        media.set(fileMediaEntry.id, {
-          ...storageEntry,
-          ids: [...storageEntry.ids, fileMediaEntry.id],
-          name: fileMediaEntry.name ?? storageEntry.name
-        });
-        fileMediaEntry.type = String(fileMediaEntry.mtype ?? storageEntry.contentType);
-      }
-    }
-
-    files.push({
-      meta,
-      pages,
-      shapes,
-      pageRootIds,
-      components,
-      colors,
-      typographies,
-      tokens: tokens ?? undefined,
-      media: fileMedia
-    });
+    files.push(file);
   }
 
+  const media = new Map<string, PenpotMediaEntry>();
+  await readEach(objects, async entry => {
+    const filename = entry.name.slice('objects/'.length);
+    const dot = filename.lastIndexOf('.');
+    const id = dot < 0 ? filename : filename.slice(0, dot);
+    const metadata = zip.file(`objects/${id}.json`);
+    const meta = metadata && await readJson<ObjectMeta>(metadata);
+    if (meta?.bucket === 'file-object-thumbnail' || meta?.bucket === 'file-thumbnail') return;
+    const mime = (meta?.contentType ?? meta?.['content-type'])?.split(';', 1)[0].trim().toLowerCase();
+    const contentType = mime?.startsWith('image/') ? mime : IMAGE_TYPES[filename.slice(dot + 1).toLowerCase()];
+    if (typeof contentType !== 'string') return;
+    return { ids: [id], bytes: await entry.async('uint8array'), contentType, name: id };
+  }, entry => {
+    if (entry) media.set(entry.ids[0], entry);
+  }, signal);
+
+  // A storage object can back several media references, even across libraries.
+  for (const file of files) {
+    for (const ref of file.media.values()) {
+      const storageId = ref.mediaId ?? ref['media-id'];
+      const entry = typeof storageId === 'string' ? media.get(storageId) : undefined;
+      if (!entry) continue;
+      if (!media.has(ref.id)) {
+        entry.ids.push(ref.id);
+        media.set(ref.id, entry);
+      }
+      if (ref.name && entry.name === storageId) entry.name = ref.name;
+      ref.type = String(ref.mtype ?? entry.contentType);
+    }
+  }
   return { manifest, files, media };
 }

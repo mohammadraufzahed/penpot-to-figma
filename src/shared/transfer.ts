@@ -17,12 +17,12 @@ import type {
 /**
  * Figma plugin messages preserve plain objects and Uint8Array values, but not
  * class instances or prototype behavior. Map objects therefore do not survive
- * the UI → sandbox boundary, so transfer them as entry arrays.
+ * the UI → sandbox boundary. Shapes and media already contain their keys.
  */
 export interface TransferPenpotFileData {
   meta: PenpotFileMeta;
   pages: PenpotPageMeta[];
-  shapes: Array<[Uuid, Array<[Uuid, PenpotShape]>]>;
+  shapes: Array<[Uuid, PenpotShape[]]>;
   pageRootIds: Array<[Uuid, Uuid]>;
   components: Array<[Uuid, PenpotComponentAsset]>;
   colors: Array<[Uuid, PenpotColorAsset]>;
@@ -34,7 +34,7 @@ export interface TransferPenpotFileData {
 export interface TransferPenpotDocument {
   manifest: PenpotManifest;
   files: TransferPenpotFileData[];
-  media: Array<[string, PenpotMediaEntry]>;
+  media: PenpotMediaEntry[];
 }
 
 export function serializePenpotDocument(doc: PenpotDocument): TransferPenpotDocument {
@@ -43,7 +43,7 @@ export function serializePenpotDocument(doc: PenpotDocument): TransferPenpotDocu
     files: doc.files.map(file => ({
       meta: file.meta,
       pages: file.pages,
-      shapes: Array.from(file.shapes, ([pageId, shapes]) => [pageId, Array.from(shapes)] as [Uuid, Array<[Uuid, PenpotShape]>]),
+      shapes: Array.from(file.shapes, ([pageId, shapes]): [Uuid, PenpotShape[]] => [pageId, Array.from(shapes.values())]),
       pageRootIds: Array.from(file.pageRootIds),
       components: Array.from(file.components),
       colors: Array.from(file.colors),
@@ -51,17 +51,25 @@ export function serializePenpotDocument(doc: PenpotDocument): TransferPenpotDocu
       tokens: file.tokens,
       media: Array.from(file.media)
     })),
-    media: Array.from(doc.media)
+    media: Array.from(new Set(doc.media.values()))
   };
 }
 
 export function deserializePenpotDocument(transfer: TransferPenpotDocument): PenpotDocument {
+  const media = new Map<string, PenpotMediaEntry>();
+  for (const entry of transfer.media) {
+    for (const id of entry.ids) media.set(id, entry);
+  }
   return {
     manifest: transfer.manifest,
     files: transfer.files.map((file): PenpotFileData => ({
       meta: file.meta,
       pages: file.pages,
-      shapes: new Map(file.shapes.map(([pageId, shapes]) => [pageId, new Map(shapes)])),
+      shapes: new Map(file.shapes.map(([pageId, shapes]) => {
+        const byId = new Map<Uuid, PenpotShape>();
+        for (const shape of shapes) byId.set(shape.id, shape);
+        return [pageId, byId];
+      })),
       pageRootIds: new Map(file.pageRootIds),
       components: new Map(file.components),
       colors: new Map(file.colors),
@@ -69,6 +77,6 @@ export function deserializePenpotDocument(transfer: TransferPenpotDocument): Pen
       tokens: file.tokens,
       media: new Map(file.media)
     })),
-    media: new Map(transfer.media)
+    media
   };
 }

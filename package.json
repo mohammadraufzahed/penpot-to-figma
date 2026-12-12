@@ -1,6 +1,6 @@
 {
   "name": "penpot-to-figma",
-  "version": "0.1.4",
+  "version": "0.2.0",
   "private": true,
   "description": "Figma plugin that imports .penpot files (Penpot → Figma)",
   "type": "module",
@@ -16,7 +16,8 @@
     "verify:dist": "node scripts/verify-dist.mjs"
   },
   "dependencies": {
-    "jszip": "^3.10.1"
+    "jszip": "^3.10.1",
+    "svgpath": "^2.7.2"
   },
   "devDependencies": {
     "@figma/plugin-typings": "^1.121.0",

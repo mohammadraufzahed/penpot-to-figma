@@ -4,14 +4,10 @@ import type { WarningCollector } from '../shared/convert/warnings';
 export interface PrototypeContext {
   /** Map penpot shape id → created Figma node id. */
   nodeIdByShapeId: Map<string, string>;
-  /** Map penpot page id → Figma page node id. */
-  pageNodeIdByPageId: Map<string, string>;
-  /** Map penpot shape id → Figma node. */
-  nodeByShapeId: Map<string, SceneNode>;
   warnings: WarningCollector;
 }
 
-function mapEventType(eventType: string | undefined): Trigger | null {
+function mapEventType(eventType: string | undefined, delay = 1000): Trigger | null {
   switch (eventType) {
     case 'click':
       return { type: 'ON_CLICK' };
@@ -23,7 +19,7 @@ function mapEventType(eventType: string | undefined): Trigger | null {
     case 'mouse-leave':
       return { type: 'MOUSE_LEAVE', delay: 0, deprecatedVersion: false };
     case 'after-delay':
-      return { type: 'AFTER_TIMEOUT', timeout: 1 };
+      return { type: 'AFTER_TIMEOUT', timeout: Math.max(0.001, delay / 1000) };
     default:
       return null;
   }
@@ -47,20 +43,13 @@ function mapAnimationType(animation: PenpotInteraction['animation']): Transition
   const duration = Math.min(10, Math.max(0.05, (animation.duration ?? 300) / 1000));
   const easing = mapEasing(animation.easing);
   const type = animation.animationType;
-  if (type === 'slide') {
+  if (type === 'slide' || type === 'push') {
     const direction = String(animation.direction ?? 'left').toUpperCase();
     const dir = direction === 'RIGHT' ? 'RIGHT' : direction === 'UP' || direction === 'TOP' ? 'TOP' : direction === 'DOWN' || direction === 'BOTTOM' ? 'BOTTOM' : 'LEFT';
-    return { type: 'SLIDE_IN', direction: dir as 'LEFT' | 'RIGHT' | 'TOP' | 'BOTTOM', matchLayers: false, easing, duration };
-  }
-  if (type === 'push') {
-    return { type: 'PUSH', direction: 'LEFT', matchLayers: false, easing, duration };
+    return { type: type === 'push' ? 'PUSH' : animation.way === 'out' ? 'SLIDE_OUT' : 'SLIDE_IN', direction: dir, matchLayers: false, easing, duration };
   }
   // dissolve / default
   return { type: 'DISSOLVE', easing, duration };
-}
-
-function defaultTransition(): Transition {
-  return { type: 'DISSOLVE', easing: { type: 'EASE_IN_AND_OUT' }, duration: 0.3 };
 }
 
 /** Apply Penpot interactions to a Figma node as prototype reactions. */
@@ -72,7 +61,7 @@ export async function applyInteractions(node: SceneNode, shape: PenpotShape, ctx
   const reactions: Reaction[] = [];
 
   for (const interaction of interactions) {
-    const trigger = mapEventType(interaction.eventType);
+    const trigger = mapEventType(interaction.eventType, interaction.delay);
     if (!trigger) {
       ctx.warnings.add(`Unsupported event type "${interaction.eventType}" on "${shape.name ?? shape.id}"`, shape);
       continue;
@@ -82,8 +71,13 @@ export async function applyInteractions(node: SceneNode, shape: PenpotShape, ctx
     let action: Action | null = null;
 
     switch (actionType) {
-      case 'navigate':
-      case 'prev-screen': {
+      case 'prev-screen':
+        action = { type: 'BACK' };
+        break;
+      case 'close-overlay':
+        action = { type: 'CLOSE' };
+        break;
+      case 'navigate': {
         const destId = interaction.destination;
         const figmaDestId = destId ? ctx.nodeIdByShapeId.get(destId) : undefined;
         if (!figmaDestId) {
@@ -93,10 +87,10 @@ export async function applyInteractions(node: SceneNode, shape: PenpotShape, ctx
         action = {
           type: 'NODE',
           destinationId: figmaDestId,
-          navigation: actionType === 'prev-screen' ? 'BACK' : 'NAVIGATE',
-          transition: mapAnimationType(interaction.animation) ?? defaultTransition(),
-          preserveScrollPosition: interaction.preserveScroll ?? false
-        } as Action;
+          navigation: 'NAVIGATE',
+          transition: mapAnimationType(interaction.animation),
+          resetScrollPosition: !interaction.preserveScroll
+        };
         break;
       }
       case 'open-url': {
@@ -109,8 +103,7 @@ export async function applyInteractions(node: SceneNode, shape: PenpotShape, ctx
         break;
       }
       case 'open-overlay':
-      case 'toggle-overlay':
-      case 'close-overlay': {
+      case 'toggle-overlay': {
         const destId = interaction.destination;
         const figmaDestId = destId ? ctx.nodeIdByShapeId.get(destId) : undefined;
         if (!figmaDestId) {
@@ -121,14 +114,9 @@ export async function applyInteractions(node: SceneNode, shape: PenpotShape, ctx
           type: 'NODE',
           destinationId: figmaDestId,
           navigation: 'OVERLAY',
-          transition: mapAnimationType(interaction.animation) ?? defaultTransition(),
+          transition: mapAnimationType(interaction.animation),
           overlayRelativePosition: interaction.overlayPosition
-            ? ({ x: interaction.overlayPosition.x ?? 0, y: interaction.overlayPosition.y ?? 0 } as Vector)
-            : undefined,
-          overlayBackgroundInteraction: interaction.backgroundOverlay ? 'CLOSE' : 'NONE',
-          overlayBackgroundColor: { r: 0, g: 0, b: 0, a: 0.5 }
-        } as Action;
-        void actionType;
+        };
         break;
       }
       default:
@@ -137,7 +125,7 @@ export async function applyInteractions(node: SceneNode, shape: PenpotShape, ctx
     }
 
     if (action) {
-      reactions.push({ trigger, action } as Reaction);
+      reactions.push({ trigger, actions: [action] });
     }
   }
 
