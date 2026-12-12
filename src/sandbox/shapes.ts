@@ -72,7 +72,7 @@ function gridTracks(tracks: PenpotTrack[]): GridTrackSize[] {
   });
 }
 
-function applyLayout(frame: FrameNode | ComponentNode, shape: PenpotShape) {
+function applyLayout(frame: FrameNode | ComponentNode, shape: PenpotShape, warnings: WarningCollector) {
   frame.clipsContent = shape.type === 'frame' && !shape.showContent;
   if (!shape.layout) return;
   const horizontal = shape.layoutFlexDir?.startsWith('row');
@@ -95,10 +95,12 @@ function applyLayout(frame: FrameNode | ComponentNode, shape: PenpotShape) {
   }
   const padding = shape.layoutPadding;
   if (padding) {
-    frame.paddingTop = padding.p1 ?? 0;
-    frame.paddingRight = padding.p2 ?? 0;
-    frame.paddingBottom = padding.p3 ?? 0;
-    frame.paddingLeft = padding.p4 ?? 0;
+    const sides = [padding.p1 ?? 0, padding.p2 ?? 0, padding.p3 ?? 0, padding.p4 ?? 0];
+    if (sides.some(value => value < 0)) warnings.add(`Negative padding on "${shape.name ?? shape.id}" was clamped to zero`, shape);
+    frame.paddingTop = Math.max(0, sides[0] ?? 0);
+    frame.paddingRight = Math.max(0, sides[1] ?? 0);
+    frame.paddingBottom = Math.max(0, sides[2] ?? 0);
+    frame.paddingLeft = Math.max(0, sides[3] ?? 0);
   }
   if (shape.layout === 'grid') return;
   frame.itemSpacing = horizontal ? columnGap ?? rowGap ?? 0 : rowGap ?? columnGap ?? 0;
@@ -142,7 +144,7 @@ export async function createNodeForShape(shape: PenpotShape, ctx: ShapeContext, 
   if (shape.blocked || shape.locked || existing) node.locked = Boolean(shape.blocked || shape.locked);
   try {
     if (existing && node.type === 'TEXT') await createTextNode(shape, ctx, node);
-    if ((node.type === 'FRAME' || node.type === 'COMPONENT') && shape.type !== 'svg-raw') applyLayout(node, shape);
+    if ((node.type === 'FRAME' || node.type === 'COMPONENT') && shape.type !== 'svg-raw') applyLayout(node, shape, warnings);
     if (shape.layout === 'grid' && 'layoutMode' in node && node.layoutMode !== 'GRID') warnings.add('Grid imported with fixed child positions', shape);
     const flex = 'layoutMode' in parent && parent.layoutMode !== 'NONE';
     if (flex && shape.layoutItemAbsolute && 'layoutPositioning' in node) node.layoutPositioning = 'ABSOLUTE';

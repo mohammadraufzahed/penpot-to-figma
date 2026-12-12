@@ -251,6 +251,30 @@ describe('importDocument', () => {
     expect(scans.mock.calls.length).toBeLessThan(10);
   });
 
+
+  it('clamps negative flex padding instead of rejecting the shape', async () => {
+    const { pages } = installFigmaMock();
+    const doc = await parsePenpotFile(await buildFixture());
+    const shapes = doc.files[0].shapes.values().next().value!;
+    shapes.set('pad', {
+      id: 'pad',
+      name: 'Padded',
+      type: 'frame',
+      parentId: ROOT_FRAME_ID,
+      layout: 'flex',
+      layoutFlexDir: 'row',
+      layoutPadding: { p1: 8, p2: -12, p3: 8, p4: -4 }
+    });
+
+    const result = await importDocument(doc, { skipLibraries: true, skipPrototype: true });
+    const frame = pages[1]!.children.find(child => child.name === 'Padded');
+
+    expect(frame).toBeDefined();
+    expect(frame!.paddingRight).toBe(0);
+    expect(frame!.paddingLeft).toBe(0);
+    expect(result.warnings.some(warning => warning.message.includes('Negative padding'))).toBe(true);
+  });
+
   it('uses async dynamic-page APIs for tokens and library styles', async () => {
     const { variablesCreated, paintStyles, textStyles } = installFigmaMock();
     const doc = await parsePenpotFile(await buildFixture());
