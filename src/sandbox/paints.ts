@@ -14,12 +14,7 @@ function shadowColorToRgba(color: PenpotShadow['color']): { r: number; g: number
   return { r: parsed.r, g: parsed.g, b: parsed.b, a: parsed.a * (opacity ?? 1) };
 }
 
-/** Apply Penpot fills to a Figma node (SOLID/GRADIENT/IMAGE). */
-export function applyFills(node: SceneNode & { fills?: Paint[] }, fills: PenpotFill[] | undefined, opacity: number, resolveImage: ImageResolver, warnings: WarningCollector, shape?: PenpotShape): void {
-  if (!fills || fills.length === 0) {
-    node.fills = [];
-    return;
-  }
+export function resolveFills(fills: PenpotFill[], opacity: number, resolveImage: ImageResolver, warnings: WarningCollector, shape?: PenpotShape): Paint[] {
   const paints: Paint[] = [];
   for (const fill of fills) {
     let imageHash: string | null = null;
@@ -33,7 +28,7 @@ export function applyFills(node: SceneNode & { fills?: Paint[] }, fills: PenpotF
     const paint = fillToPaint(fill, opacity, imageHash) as Paint | null;
     if (paint) paints.push(paint);
   }
-  node.fills = paints;
+  return paints;
 }
 
 export function applyStrokes(node: SceneNode & { strokes?: Paint[] }, strokes: PenpotStroke[] | undefined, opacity: number, resolveImage: ImageResolver, warnings: WarningCollector, shape?: PenpotShape): void {
@@ -61,6 +56,13 @@ export function applyStrokes(node: SceneNode & { strokes?: Paint[] }, strokes: P
     if ('strokeWeight' in node) {
       (node as GeometryMixin).strokeWeight = stroke.strokeWidth ?? 1;
     }
+    if (stroke.strokePerSide && 'strokeTopWeight' in node) {
+      const width = stroke.strokeWidth ?? 1;
+      node.strokeTopWeight = stroke.strokeWidthTop ?? width;
+      node.strokeRightWeight = stroke.strokeWidthRight ?? width;
+      node.strokeBottomWeight = stroke.strokeWidthBottom ?? width;
+      node.strokeLeftWeight = stroke.strokeWidthLeft ?? width;
+    }
     if ('strokeAlign' in node) {
       const alignMap: Record<string, 'CENTER' | 'INSIDE' | 'OUTSIDE'> = {
         center: 'CENTER',
@@ -76,7 +78,10 @@ export function applyStrokes(node: SceneNode & { strokes?: Paint[] }, strokes: P
         'line-arrow': 'ARROW_LINES',
         'triangle-arrow': 'ARROW_EQUILATERAL'
       };
-      const cap = capMap[String(stroke.strokeCapEnd ?? '')];
+      const cap = capMap[stroke.strokeCapEnd ?? stroke.strokeCapStart ?? ''];
+      if (stroke.strokeCapStart !== stroke.strokeCapEnd && cap) {
+        warnings.add('Asymmetric stroke caps approximated with one cap', shape);
+      }
       if (cap) (node as GeometryMixin).strokeCap = cap;
     }
     if ('dashPattern' in node) {
@@ -127,54 +132,18 @@ export function applyEffects(node: SceneNode, shadow: PenpotShadow[] | undefined
   }
 }
 
-export function applyOpacity(node: SceneNode, shape: PenpotShape, opacity: number): void {
-  const combined = opacity * (shape.opacity ?? 1);
-  if ('opacity' in node && Math.abs(combined - 1) > 1e-6) {
-    (node as unknown as { opacity: number }).opacity = combined;
-  }
-}
-
-export function applyBlendMode(node: SceneNode, blendMode: string | undefined, opacity: number): void {
-  void opacity;
-  if (!blendMode || !('blendMode' in node)) return;
-  const map: Record<string, BlendMode> = {
-    normal: 'NORMAL',
-    'pass-through': 'PASS_THROUGH',
-    multiply: 'MULTIPLY',
-    screen: 'SCREEN',
-    overlay: 'OVERLAY',
-    'darken-only': 'DARKEN',
-    lighten: 'LIGHTEN',
-    'color-dodge': 'COLOR_DODGE',
-    'color-burn': 'COLOR_BURN',
-    'hard-light': 'HARD_LIGHT',
-    'soft-light': 'SOFT_LIGHT',
-    difference: 'DIFFERENCE',
-    exclusion: 'EXCLUSION',
-    hue: 'HUE',
-    saturation: 'SATURATION',
-    color: 'COLOR',
-    luminosity: 'LUMINOSITY'
-  };
-  const mapped = map[blendMode.toLowerCase()];
-  if (mapped) (node as BlendMixin).blendMode = mapped;
-}
-
 /** Pre-register all media images with Figma, returning id → hash map. */
-export async function registerImages(doc: PenpotDocument): Promise<Map<string, string>> {
+export function registerImages(doc: PenpotDocument, warnings: WarningCollector): Map<string, string> {
   const hashById = new Map<string, string>();
-  for (const entry of doc.media.values()) {
+  for (const entry of new Set(doc.media.values())) {
     if (!entry.contentType.startsWith('image/')) continue;
-    if (entry.contentType === 'image/webp' || entry.contentType === 'image/svg+xml') {
-      // SVG/WebP handled by UI conversion or skipped with warning elsewhere.
-    }
     try {
       const image = figma.createImage(entry.bytes);
       for (const id of entry.ids) {
         hashById.set(id, image.hash);
       }
-    } catch {
-      // Unsupported format (e.g. WebP); UI layer converts to PNG beforehand.
+    } catch (err) {
+      warnings.add(`Failed to register image "${entry.name ?? entry.ids[0]}": ${String(err)}`);
     }
   }
   return hashById;

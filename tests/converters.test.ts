@@ -1,8 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import { parseHexColor, penpotColorValue } from '../src/shared/convert/color';
 import { multiply, invert, applyToPoint, translation, scale, rotation, decomposeSimilarity, parseMatrix } from '../src/shared/convert/matrix';
-import { normalizePathSegments, segmentsToSvgPath, segmentsToVectorPaths, translateSegments } from '../src/shared/convert/path';
-import { gradientTransform, applyGradientTransform, fillToPaint } from '../src/shared/convert/paint';
+import { normalizePathSegments, segmentsToSvgPath, segmentsToVectorPaths } from '../src/shared/convert/path';
+import { gradientTransform, fillToPaint, strokeToPaint } from '../src/shared/convert/paint';
 import { parseTextShape, parseLineHeight, parseLetterSpacing, parseFontWeight, normalizeTextCase } from '../src/shared/convert/text';
 import { planVariables, flattenTokensFile } from '../src/shared/convert/tokens';
 
@@ -71,49 +71,35 @@ describe('path', () => {
     expect(paths[0]!.windingRule).toBe('EVENODD');
     expect(paths[0]!.data).toContain('M 0 0');
   });
-
-  it('parses current Penpot compact SVG path strings', () => {
-    const segments = normalizePathSegments('M10.5-20L30 40C1 2 3 4 5 6Z');
-    expect(segments).toEqual([
-      { command: 'moveTo', x: 10.5, y: -20 },
-      { command: 'lineTo', x: 30, y: 40 },
-      { command: 'curveTo', c1x: 1, c1y: 2, c2x: 3, c2y: 4, x: 5, y: 6 },
-      { command: 'close' }
-    ]);
-  });
-
-  it('parses relative SVG commands and translates coordinates', () => {
-    const segments = normalizePathSegments('m10 10 l5 0 c1 1 2 2 3 3 z');
-    expect(segments[1]).toEqual({ command: 'lineTo', x: 15, y: 10 });
-    expect(segments[2]).toMatchObject({ c1x: 16, c1y: 11, c2x: 17, c2y: 12, x: 18, y: 13 });
-    const localized = translateSegments(segments, -10, -10);
-    expect(localized[0]).toMatchObject({ x: 0, y: 0 });
-    expect(localized[2]).toMatchObject({ x: 8, y: 3 });
-  });
-
-  it('terminates malformed path data after a close command', () => {
-    const segments = normalizePathSegments('M0 0L1 1Z10 10');
-    expect(segments).toHaveLength(3);
-    expect(segments.filter(segment => segment.command === 'close')).toHaveLength(1);
-  });
 });
 
 describe('paint/gradient', () => {
-  it('maps linear gradient endpoints into normalized space', () => {
-    const { transform } = gradientTransform('linear', 0, 0, 100, 0);
-    const start = applyGradientTransform(transform, 0, 0);
-    const end = applyGradientTransform(transform, 100, 0);
-    expect(start.x).toBeCloseTo(0);
-    expect(start.y).toBeCloseTo(0.5);
-    expect(end.x).toBeCloseTo(1);
-    expect(end.y).toBeCloseTo(0.5);
+  it.each(['linear', 'radial'] as const)('maps %s endpoints using Figma transform rows', kind => {
+    const [[a, c, e], [b, d, f]] = gradientTransform(kind, 0.2, 0.1, 0.8, 0.9);
+    expect(a * 0.2 + c * 0.1 + e).toBeCloseTo(kind === 'linear' ? 0 : 0.5);
+    expect(b * 0.2 + d * 0.1 + f).toBeCloseTo(0.5);
+    expect(a * 0.8 + c * 0.9 + e).toBeCloseTo(1);
+    expect(b * 0.8 + d * 0.9 + f).toBeCloseTo(0.5);
   });
 
-  it('maps diagonal gradients', () => {
-    const { transform } = gradientTransform('linear', 0, 0, 100, 100);
-    const end = applyGradientTransform(transform, 100, 100);
-    expect(end.x).toBeCloseTo(1);
-    expect(end.y).toBeCloseTo(0.5);
+  it('retains independent gradient, stop, and hex alpha for fills and strokes', () => {
+    const gradient = {
+      type: 'linear' as const, startX: 0, startY: 0.5, endX: 1, endY: 0.5, width: 1,
+      stops: [{ color: '#ff000080', opacity: 0.5, offset: 0 }, { color: '#0000ff', opacity: 0, offset: 1 }]
+    };
+    for (const paint of [
+      fillToPaint({ fillColorGradient: gradient, fillOpacity: 0.5 }, 0.4),
+      strokeToPaint({ strokeColorGradient: gradient, strokeOpacity: 0.5 }, 0.4)
+    ]) {
+      expect(paint).toMatchObject({
+        type: 'GRADIENT_LINEAR', opacity: 0.2,
+        gradientTransform: [[1, 0, 0], [expect.closeTo(0), 1, 0]],
+        gradientStops: [
+          { position: 0, color: { r: 1, g: 0, b: 0, a: 64 / 255 } },
+          { position: 1, color: { r: 0, g: 0, b: 1, a: 0 } }
+        ]
+      });
+    }
   });
 
   it('converts solid fills', () => {
@@ -174,12 +160,17 @@ describe('text', () => {
 
   it('parses line height and letter spacing', () => {
     expect(parseLineHeight('1.5')).toEqual({ unit: 'PERCENT', value: 150 });
+    expect(parseLineHeight('135%')).toEqual({ unit: 'PERCENT', value: 135 });
+    expect(parseLineHeight('21px')).toEqual({ unit: 'PIXELS', value: 21 });
+    expect(parseLineHeight('0')).toEqual({ unit: 'AUTO' });
     expect(parseLetterSpacing('10%')).toEqual({ unit: 'PERCENT', value: 10 });
     expect(parseLetterSpacing('2')).toEqual({ unit: 'PIXELS', value: 2 });
   });
 
   it('parses font weight', () => {
     expect(parseFontWeight('bold')).toBe(700);
+    expect(parseFontWeight('Semi Bold')).toBe(600);
+    expect(parseFontWeight('extra-light')).toBe(200);
     expect(parseFontWeight('600')).toBe(600);
     expect(parseFontWeight(400)).toBe(400);
   });

@@ -11,7 +11,19 @@ function containsMap(value: unknown): boolean {
 }
 
 describe('plugin message transfer serialization', () => {
-  it('converts every Map to plain entry arrays and reconstructs the document', async () => {
+  it('sends the image bytes once and restores all lookup IDs after cloning', async () => {
+    const doc = await parsePenpotFile(await buildFixture());
+    const image = { ids: ['storage', 'photo', 'avatar'], contentType: 'image/webp', bytes: new Uint8Array([4, 2]) };
+    for (const id of image.ids) doc.media.set(id, image);
+    const transfer = structuredClone(serializePenpotDocument(doc));
+    expect(transfer.media).toHaveLength(1);
+    const restored = deserializePenpotDocument(transfer);
+    expect(restored.media.get('storage')?.bytes).toEqual(image.bytes);
+    expect(restored.media.get('photo')).toBe(restored.media.get('storage'));
+    expect(restored.media.get('avatar')).toBe(restored.media.get('storage'));
+  });
+
+  it('converts every Map to a plain payload and reconstructs the document', async () => {
     const doc = await parsePenpotFile(await buildFixture());
 
     const transfer = serializePenpotDocument(doc);
@@ -25,20 +37,8 @@ describe('plugin message transfer serialization', () => {
     const restoredFile = restored.files[0]!;
     const pageId = originalFile.pages[0]!.id;
 
-    expect(restoredFile.shapes.get(pageId)?.size).toBe(originalFile.shapes.get(pageId)?.size);
+    expect(restoredFile.shapes.get(pageId)).toEqual(originalFile.shapes.get(pageId));
     expect(restoredFile.pageRootIds.get(pageId)).toBe(originalFile.pageRootIds.get(pageId));
     expect(restored.media).toBeInstanceOf(Map);
-  });
-
-  it('transfers aliased media bytes only once', async () => {
-    const doc = await parsePenpotFile(await buildFixture());
-    const bytes = new Uint8Array([1, 2, 3]);
-    doc.media.set('storage-id', { ids: ['storage-id'], bytes, contentType: 'image/png', name: 'image' });
-    doc.media.set('file-media-id', { ids: ['file-media-id'], bytes, contentType: 'image/png', name: 'image' });
-
-    const transfer = serializePenpotDocument(doc);
-
-    expect(transfer.media).toHaveLength(1);
-    expect(transfer.media[0]?.[1].ids).toEqual(['storage-id', 'file-media-id']);
   });
 });
