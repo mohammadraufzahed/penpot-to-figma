@@ -33,10 +33,6 @@ export async function createVariables(fileData: PenpotFileData, warnings: Warnin
     byCollection.set(plan.collectionName, list);
   }
 
-  // Figma variable collections hold modes; use single mode "Value".
-  const modes = collection.modes;
-  const modeId = modes[0]?.modeId ?? collection.modes[0]?.modeId;
-
   for (const [collectionName, collectionPlans] of byCollection) {
     let targetCollection = collection;
     if (collectionName !== 'Penpot Tokens') {
@@ -50,6 +46,12 @@ export async function createVariables(fileData: PenpotFileData, warnings: Warnin
           targetCollection = collection;
         }
       }
+    }
+
+    const modeId = targetCollection.modes[0]?.modeId;
+    if (!modeId) {
+      warnings.add(`Variable collection "${collectionName}" has no writable mode`);
+      continue;
     }
 
     for (const plan of collectionPlans) {
@@ -124,7 +126,6 @@ export async function createStyles(fileData: PenpotFileData, warnings: WarningCo
       }
       style.fontName = { family: typo.fontFamily ?? 'Inter', style: typo.fontStyle === 'italic' ? 'Italic' : 'Regular' };
       if (typo.fontSize) style.fontSize = parseFloat(typo.fontSize) || 16;
-      colorStyles.set(typo.id, style as unknown as PaintStyle);
       textStyles.set(typo.id, style);
     } catch (err) {
       warnings.add(`Failed to create text style "${typo.name ?? typo.id}": ${String(err)}`);
