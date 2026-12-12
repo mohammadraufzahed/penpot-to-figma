@@ -2,7 +2,7 @@ import { parsePenpotFile } from '../shared/parser';
 import type { PenpotDocument, PenpotMediaEntry } from '../shared/penpot';
 import type { ImportOptions, SandboxToUIMessage } from '../shared/messages';
 
-const dropzone = document.getElementById('dropzone') as HTMLDivElement;
+const dropzone = document.getElementById('dropzone') as HTMLLabelElement;
 const fileInput = document.getElementById('fileInput') as HTMLInputElement;
 const importBtn = document.getElementById('importBtn') as HTMLButtonElement;
 const statusEl = document.getElementById('status') as HTMLDivElement;
@@ -42,21 +42,41 @@ function showWarnings(warnings: Array<{ message: string; shapeId?: string; shape
   }
 }
 
-dropzone.addEventListener('click', () => fileInput.click());
+dropzone.addEventListener('keydown', e => {
+  if (e.key === 'Enter' || e.key === ' ') {
+    e.preventDefault();
+    fileInput.click();
+  }
+});
 fileInput.addEventListener('change', () => {
   const file = fileInput.files?.[0];
-  if (file) void handleFile(file);
+  if (file) {
+    void handleFile(file);
+    fileInput.value = '';
+  }
 });
 
-dropzone.addEventListener('dragover', e => {
-  e.preventDefault();
-  dropzone.classList.add('dragover');
-});
+for (const eventName of ['dragenter', 'dragover']) {
+  dropzone.addEventListener(eventName, e => {
+    e.preventDefault();
+    dropzone.classList.add('dragover');
+  });
+}
 dropzone.addEventListener('dragleave', () => dropzone.classList.remove('dragover'));
 dropzone.addEventListener('drop', e => {
   e.preventDefault();
   dropzone.classList.remove('dragover');
-  const file = e.dataTransfer?.files?.[0];
+
+  let file: File | null = null;
+  if (e.dataTransfer?.items) {
+    for (const item of Array.from(e.dataTransfer.items)) {
+      if (item.kind === 'file') {
+        file = item.getAsFile();
+        break;
+      }
+    }
+  }
+  file ??= e.dataTransfer?.files?.[0] ?? null;
   if (file) void handleFile(file);
 });
 

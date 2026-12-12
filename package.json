@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "build:sandbox": "node scripts/build-sandbox.mjs",
-    "build:ui": "vite build",
+    "build:ui": "vite build && node scripts/inline-ui.mjs",
     "build": "npm run build:ui && npm run build:sandbox",
     "dev:sandbox": "esbuild src/sandbox/main.ts --bundle --outfile=dist/code.js --target=es2018 --format=iife --watch",
     "dev:ui": "vite build --watch",
