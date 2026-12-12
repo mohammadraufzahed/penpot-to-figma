@@ -23,6 +23,20 @@ for (const entry of required) {
   }
 }
 
+// Figma loads the UI HTML in a null-origin iframe, so external scripts cannot resolve.
+if (existsSync('dist/index.html')) {
+  const html = readFileSync('dist/index.html', 'utf8');
+  if (/<script\b[^>]*\bsrc=/.test(html)) {
+    console.error('dist/index.html still references an external script; inline the UI bundle');
+    failed = true;
+  } else if (!/<script(?:\s+type="module")?>\s*\S/.test(html)) {
+    console.error('dist/index.html does not contain an inline UI script');
+    failed = true;
+  } else {
+    console.log('OK: dist/index.html contains inlined UI JavaScript');
+  }
+}
+
 // The sandbox bundle must contain the inlined UI html (__html__ define).
 if (existsSync('dist/code.js')) {
   const code = readFileSync('dist/code.js', 'utf8');
