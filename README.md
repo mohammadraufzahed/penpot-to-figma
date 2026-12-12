@@ -18,7 +18,7 @@ Import [Penpot](https://penpot.app) `.penpot` files into Figma — fully client-
 | **Effects** | Drop & inner shadows, layer & background blur |
 | **Text** | Styled runs: font family/size/weight/style, letter spacing, line height, text case, decoration, alignment, auto-resize |
 | **Libraries** | Color styles, text styles, design tokens → Figma variables (with alias resolution) |
-| **Components** | Penpot components & instances |
+| **Components** | Penpot component definitions (instances are currently flattened) |
 | **Prototype** | Navigate, open URL, overlays; dissolve / slide / push transitions |
 
 ## Install
@@ -98,6 +98,8 @@ git tag v0.1.0 && git push origin v0.1.0   # triggers the release workflow
 - **Grid layouts** and **per-side strokes** are best-effort.
 - **Fonts** depend on what's available in Figma; missing fonts fall back to Inter with a warning.
 - **Images** larger than Figma's limits or in unsupported formats are skipped with a warning.
+- **Component instances** are flattened into plain frames rather than linked Figma instances.
+- Only current `.penpot` ZIP+JSON exports are supported; deprecated Penpot v1 binary exports are not.
 
 ## License
 

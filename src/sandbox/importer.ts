@@ -66,6 +66,7 @@ export async function importDocument(
 
     for (const pageMeta of pages) {
       pageIndex++;
+      stats.pages++;
       const pageShapes = fileData.shapes.get(pageMeta.id) ?? new Map<string, PenpotShape>();
       const rootId = fileData.pageRootIds.get(pageMeta.id);
       const rootShape = rootId ? pageShapes.get(rootId) : undefined;
