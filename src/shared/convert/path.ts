@@ -84,6 +84,7 @@ export function parseSvgPathString(data: string): NormalizedSegment[] {
       x = startX;
       y = startY;
       resetControls();
+      if (!isCommand(tokens[index])) break;
       continue;
     }
 

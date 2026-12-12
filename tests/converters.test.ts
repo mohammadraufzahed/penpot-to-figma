@@ -90,6 +90,12 @@ describe('path', () => {
     expect(localized[0]).toMatchObject({ x: 0, y: 0 });
     expect(localized[2]).toMatchObject({ x: 8, y: 3 });
   });
+
+  it('terminates malformed path data after a close command', () => {
+    const segments = normalizePathSegments('M0 0L1 1Z10 10');
+    expect(segments).toHaveLength(3);
+    expect(segments.filter(segment => segment.command === 'close')).toHaveLength(1);
+  });
 });
 
 describe('paint/gradient', () => {
