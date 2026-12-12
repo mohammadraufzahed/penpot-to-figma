@@ -12,6 +12,72 @@ export interface ShapeContext {
   warnings: WarningCollector;
 }
 
+const SVG_CAMEL_ATTRIBUTES = new Set([
+  'viewBox', 'preserveAspectRatio', 'gradientUnits', 'gradientTransform', 'patternUnits', 'patternTransform',
+  'clipPathUnits', 'markerWidth', 'markerHeight', 'markerUnits', 'refX', 'refY', 'spreadMethod', 'stdDeviation',
+  'baseFrequency', 'numOctaves', 'filterUnits', 'primitiveUnits', 'xlink:href'
+]);
+
+function escapeXml(value: string): string {
+  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function xmlAttributeName(key: string): string {
+  if (SVG_CAMEL_ATTRIBUTES.has(key) || key.includes('-') || key.includes(':')) return key;
+  return key.replace(/[A-Z]/g, char => `-${char.toLowerCase()}`);
+}
+
+function cssPropertyName(key: string): string {
+  if (key.startsWith('--')) return key;
+  return key.replace(/[A-Z]/g, char => `-${char.toLowerCase()}`);
+}
+
+function serializeStyleObject(value: Record<string, unknown>): string {
+  return Object.entries(value)
+    .filter(([, val]) => val !== null && val !== undefined && typeof val !== 'object')
+    .map(([key, val]) => `${cssPropertyName(key)}:${String(val)}`)
+    .join(';');
+}
+
+function serializeSvgNode(value: unknown): string {
+  if (typeof value === 'string' || typeof value === 'number') return escapeXml(String(value));
+  if (Array.isArray(value)) return value.map(serializeSvgNode).join('');
+  if (!value || typeof value !== 'object') return '';
+  const node = value as { tag?: unknown; attrs?: unknown; content?: unknown };
+  const tag = typeof node.tag === 'string' ? node.tag : '';
+  if (!tag || tag.toLowerCase() === 'script') return '';
+  const attrs = node.attrs && typeof node.attrs === 'object' && !Array.isArray(node.attrs)
+    ? Object.entries(node.attrs as Record<string, unknown>)
+        .map(([key, val]): string | null => {
+          if (val === null || val === undefined || key.toLowerCase().startsWith('on')) return null;
+          if (key === 'style' && typeof val === 'object' && !Array.isArray(val)) {
+            const style = serializeStyleObject(val as Record<string, unknown>);
+            return style ? ` style="${escapeXml(style)}"` : null;
+          }
+          if (typeof val === 'object') return null;
+          return ` ${xmlAttributeName(key)}="${escapeXml(String(val))}"`;
+        })
+        .filter((attr): attr is string => attr !== null)
+        .join('')
+    : '';
+  const content = Array.isArray(node.content) ? node.content.map(serializeSvgNode).join('') : '';
+  return content ? `<${tag}${attrs}>${content}</${tag}>` : `<${tag}${attrs}/>`;
+}
+
+/** Rebuild SVG markup from Penpot svg-raw's parsed object-tree content. */
+export function svgRawContentToSvg(shape: PenpotShape): string | null {
+  if (typeof shape.content === 'string') return shape.content;
+  if (!shape.content || typeof shape.content !== 'object') return null;
+  const content = shape.content as Record<string, unknown>;
+  const raw = typeof content.svg === 'string' ? content.svg : null;
+  if (raw) return raw;
+  let serialized = serializeSvgNode(content);
+  if (!serialized) return null;
+  if (!/^<svg[\s>/]/i.test(serialized)) serialized = `<svg xmlns="http://www.w3.org/2000/svg">${serialized}</svg>`;
+  else if (!/^<svg[^>]*xmlns=/i.test(serialized)) serialized = serialized.replace(/^<svg/i, '<svg xmlns="http://www.w3.org/2000/svg"');
+  return serialized;
+}
+
 function vectorPaths(shape: PenpotShape, geo: Geometry): VectorPath[] {
   const data = typeof shape.content === 'string' ? shape.content : segmentsToSvgPath(normalizePathSegments(shape.content));
   const inverse = invert(geo.world);
@@ -55,8 +121,8 @@ async function makeNode(shape: PenpotShape, ctx: ShapeContext, geo: Geometry, ha
       }
     }
     case 'svg-raw': {
-      const svg = typeof shape.content === 'string' ? shape.content : (shape.content as Record<string, unknown>)?.svg;
-      if (typeof svg !== 'string') throw new Error('No usable SVG markup');
+      const svg = svgRawContentToSvg(shape);
+      if (!svg) throw new Error('No usable SVG markup');
       return figma.createNodeFromSvg(svg);
     }
     case 'frame': case 'group': case 'component': case 'instance': return figma.createFrame();

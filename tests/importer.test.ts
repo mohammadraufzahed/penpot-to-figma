@@ -101,7 +101,11 @@ function installFigmaMock() {
     createVector: () => makeNode('VECTOR'),
     createBooleanOperation: () => makeNode('BOOLEAN_OPERATION'),
     createText: () => makeNode('TEXT'),
-    createNodeFromSvg: () => makeNode('FRAME'),
+    createNodeFromSvg: (svg: string) => {
+      const node = makeNode('FRAME');
+      node.svg = svg;
+      return node;
+    },
     createImage: () => ({ hash: `image-${++nextId}` }),
     loadFontAsync: async () => undefined,
     getNodeByIdAsync: async (id: string) => nodes.get(id) ?? null,
@@ -251,6 +255,41 @@ describe('importDocument', () => {
     expect(scans.mock.calls.length).toBeLessThan(10);
   });
 
+
+
+  it('serializes svg-raw object trees including inline styles', async () => {
+    const { pages } = installFigmaMock();
+    const doc = await parsePenpotFile(await buildFixture());
+    const shapes = doc.files[0].shapes.values().next().value!;
+    shapes.set('svg', {
+      id: 'svg',
+      name: 'Raw SVG',
+      type: 'svg-raw',
+      parentId: ROOT_FRAME_ID,
+      width: 10,
+      height: 10,
+      content: {
+        tag: 'svg',
+        attrs: { viewBox: '0 0 10 10' },
+        content: [
+          {
+            tag: 'path',
+            attrs: { d: 'M0 0L10 10', style: { strokeWidth: 2, fill: 'none' } },
+            content: []
+          }
+        ]
+      }
+    });
+
+    const result = await importDocument(doc, { skipLibraries: true, skipPrototype: true });
+    const node = pages[1]!.children.find(child => child.name === 'Raw SVG');
+
+    expect(result.success).toBe(true);
+    expect(node).toBeDefined();
+    expect(String(node!.svg)).toContain('xmlns="http://www.w3.org/2000/svg"');
+    expect(String(node!.svg)).toContain('viewBox="0 0 10 10"');
+    expect(String(node!.svg)).toContain('style="stroke-width:2;fill:none"');
+  });
 
   it('clamps negative flex padding instead of rejecting the shape', async () => {
     const { pages } = installFigmaMock();
