@@ -275,7 +275,7 @@ describe('importDocument', () => {
         content: [
           {
             tag: 'path',
-            attrs: { d: 'M0 0L10 10', strokeWidth: 2, fill: 'none' },
+            attrs: { d: 'M0 0L10 10', style: { strokeWidth: 2, fill: 'none' } },
             content: []
           }
         ]
@@ -284,7 +284,7 @@ describe('importDocument', () => {
 
     expect(svg).toContain('xmlns="http://www.w3.org/2000/svg"');
     expect(svg).toContain('viewBox="0 0 10 10"');
-    expect(svg).toContain('stroke-width="2"');
+    expect(svg).toContain('style="stroke-width:2;fill:none"');
   });
 
   it('adds phase context to fatal import errors', async () => {

@@ -53,6 +53,18 @@ function svgAttributeName(key: string): string {
   return key.replace(/[A-Z]/g, char => `-${char.toLowerCase()}`);
 }
 
+function cssPropertyName(key: string): string {
+  if (key.startsWith('--')) return key;
+  return key.replace(/[A-Z]/g, char => `-${char.toLowerCase()}`);
+}
+
+function serializeStyleObject(value: Record<string, unknown>): string {
+  return Object.entries(value)
+    .filter(([, val]) => val !== null && val !== undefined && typeof val !== 'object')
+    .map(([key, val]) => `${cssPropertyName(key)}:${String(val)}`)
+    .join(';');
+}
+
 function serializeSvgNode(value: unknown): string {
   if (typeof value === 'string' || typeof value === 'number') return svgEscape(String(value));
   if (Array.isArray(value)) return value.map(serializeSvgNode).join('');
@@ -62,8 +74,16 @@ function serializeSvgNode(value: unknown): string {
   if (!tag || tag.toLowerCase() === 'script') return '';
   const attrs = node.attrs && typeof node.attrs === 'object' && !Array.isArray(node.attrs)
     ? Object.entries(node.attrs as Record<string, unknown>)
-        .filter(([key, val]) => val !== null && val !== undefined && typeof val !== 'object' && !key.toLowerCase().startsWith('on'))
-        .map(([key, val]) => ` ${svgAttributeName(key)}="${svgEscape(String(val))}"`)
+        .map(([key, val]): string | null => {
+          if (val === null || val === undefined || key.toLowerCase().startsWith('on')) return null;
+          if (key === 'style' && typeof val === 'object' && !Array.isArray(val)) {
+            const style = serializeStyleObject(val as Record<string, unknown>);
+            return style ? ` style="${svgEscape(style)}"` : null;
+          }
+          if (typeof val === 'object') return null;
+          return ` ${svgAttributeName(key)}="${svgEscape(String(val))}"`;
+        })
+        .filter((attr): attr is string => attr !== null)
         .join('')
     : '';
   const content = Array.isArray(node.content) ? node.content.map(serializeSvgNode).join('') : '';
