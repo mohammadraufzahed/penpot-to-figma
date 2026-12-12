@@ -1,106 +1,97 @@
-# Penpot Import for Figma
+<div align="center">
 
+# Penpot → Figma
+
+**Bring a `.penpot` export into Figma as editable layers, not a screenshot.**
+
+[![Latest release](https://img.shields.io/github/v/release/mohammadraufzahed/penpot-to-figma?label=Download&color=0969da)](https://github.com/mohammadraufzahed/penpot-to-figma/releases/latest)
 [![CI](https://github.com/mohammadraufzahed/penpot-to-figma/actions/workflows/ci.yml/badge.svg)](https://github.com/mohammadraufzahed/penpot-to-figma/actions/workflows/ci.yml)
-[![Release](https://github.com/mohammadraufzahed/penpot-to-figma/actions/workflows/release.yml/badge.svg)](https://github.com/mohammadraufzahed/penpot-to-figma/actions/workflows/release.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-16845b)](LICENSE)
 
-Import [Penpot](https://penpot.app) `.penpot` files into Figma — fully client-side, no Penpot account or server required.
+[Install](#install) · [What transfers](#what-transfers) · [Large files](#large-files-and-recovery) · [Build from source](#build-from-source) · [Report a problem](https://github.com/mohammadraufzahed/penpot-to-figma/issues/new)
 
-> The `.penpot` file is parsed entirely in your browser/Figma session. Nothing is uploaded anywhere.
+<img src="docs/import-preview.png" alt="Light theme: choose pages, layers and import options. Dark theme: track the latest layer, speed, ETA and object counts, with pause and cancel controls." width="882">
 
-## Features
+*Development build · Light and dark plugin views with sample data*
 
-| Area | What's imported |
-| --- | --- |
-| **Structure** | All pages, nested frames and groups, hidden and locked layers, flex and grid layouts, constraints, opacity, blend modes |
-| **Primitives** | Rectangles (per-corner radius), ellipses, editable vector paths, native booleans with operands, SVG markup, images |
-| **Paints** | Solid, linear & radial gradients (coordinate-mapped), image fills, strokes (width/alignment/cap/dash) |
-| **Effects** | Drop & inner shadows, layer & background blur |
-| **Text** | Styled runs: font family/size/weight/style, letter spacing, line height, text case, decoration, alignment, auto-resize |
-| **Libraries** | Color styles, text styles, design tokens → Figma variables (with alias resolution) |
-| **Components** | Main components and linked instances where the component tree and overrides are compatible |
-| **Prototype** | Navigate, back, open URL, overlays; dissolve / slide / push transitions |
+</div>
+
+The plugin reads your export locally and creates objects in the open Figma document. It needs no Penpot credentials, API key or conversion service. Your destination document still follows Figma’s normal sharing and sync settings.
 
 ## Install
 
-### From a release (recommended)
+1. Open the [latest release](https://github.com/mohammadraufzahed/penpot-to-figma/releases/latest). Under **Assets**, download `penpot-to-figma-<version>.zip`, **not** GitHub’s *Source code* archive.
+2. Extract the ZIP to a folder you’ll keep. Leave `manifest.json` next to `dist/`.
+3. In **Figma Desktop**, open a design file. Choose **Plugins → Development → Import plugin from manifest…** and select `manifest.json`.
+4. Run **Penpot Import**, choose a current `.penpot` export, then click **Import**. Review the imported pages and warnings before editing.
 
-1. Download the latest `penpot-to-figma-<version>.zip` from [Releases](https://github.com/mohammadraufzahed/penpot-to-figma/releases).
-2. Unzip it — you get `manifest.json` and `dist/`.
-3. In Figma desktop: **Plugins → Development → Import plugin from manifest…** and select the unzipped `manifest.json`.
+> **Which version has the dashboard?** The screenshot previews the local 0.3.1 development build. The public v0.2.0 ZIP predates the dashboard, ranges and checkpoint recovery. Check the [release notes](https://github.com/mohammadraufzahed/penpot-to-figma/releases) for what ships in each ZIP.
 
-### From source
+## What transfers
+
+| Penpot content | In Figma | What to check |
+| --- | --- | --- |
+| Pages, frames and groups | Nested editable layers, stacking order, constraints, visibility and locks | Flex padding below zero becomes zero. Percentage grid tracks use fixed positions. |
+| Components and copies | Main components and compatible linked instances with overrides | Missing, cyclic or incompatible references stay editable but unlinked. Variants may differ. |
+| Rich text | Editable runs, font styles, spacing, alignment and decoration | Install matching fonts first. Missing fonts may fall back to Inter; mixed paragraph alignment uses the first paragraph. |
+| Tokens and styles | Variables, aliases, color and text styles | Themes don’t map one-to-one. A retained color may lack its variable binding. |
+| Shapes, SVG and images | Paths, booleans, fills, strokes, gradients, shadows and blur | Check radial gradients, stroke caps, image crops and SVG baselines. Missing operands can leave just a vector outline. SVG definitions use hidden metadata layers. |
+| Prototypes | Navigation, back, URLs, overlays and supported transitions | Targets must resolve inside the import. Test interactions after splitting a document. |
+
+**Supported input:** current ZIP/JSON `.penpot` exports, including ZIP64. Legacy v1 binary exports and individual archive entries over 256 MiB are unsupported. Figma’s image and document limits still apply.
+
+## Large files and recovery
+
+The following controls are in the 0.3.1 development preview, not v0.2.0.
+
+**Start with a range.** Leave the fields blank for everything, or choose inclusive page and top-level layer numbers starting at 1. Top-level numbering spans the selected pages. A parent and its descendants travel together. For example, import roots 1–500 into one Figma document, then open another and import 501 onward.
+
+**Read the stage, not just the percentage.** The dashboard shows the latest layer, page, recent throughput and elapsed time. ETA covers layer creation only. Layout, stacking order and interactions can still be running after the last layer. Wait for **Import complete**. The last imported page stays open.
+
+**If progress stops:**
+
+1. Check the last update time. Pause suspends the inactivity timer. After two minutes without progress the plugin requests cancellation; if Figma doesn’t confirm within 15 seconds, close and reopen the plugin.
+2. Leave the created layers in place. Reopen the **same export** in the **same Figma document** with **the same options and ranges**. Keep **Resume from a saved checkpoint** checked.
+3. Check **Restored**, **Failed** and the warnings. A forced shutdown can leave recent, uncheckpointed changes. Resume also recognizes completed imports; disable it only to make a separate copy.
+
+When [reporting an issue](https://github.com/mohammadraufzahed/penpot-to-figma/issues/new), include plugin version, stage, counts, time since the last update and any warning text. Redact private page and layer names. A small sanitized example is preferable to a client file.
+
+## Build from source
+
+Use Node.js 22 and npm, as in [CI](.github/workflows/ci.yml).
 
 ```bash
 git clone https://github.com/mohammadraufzahed/penpot-to-figma.git
 cd penpot-to-figma
-npm install
+npm ci
 npm run build
+npm run verify:dist
 ```
 
-Then **Plugins → Development → Import plugin from manifest…** → select `manifest.json` in the repo.
+Import the repository’s `manifest.json` in Figma Desktop. Rebuild after changing the code.
 
-## Usage
+<details>
+<summary><strong>Architecture, tests and release workflow</strong></summary>
 
-1. In Penpot, export/download your file as `.penpot`.
-2. Open the **Penpot Import** plugin in Figma.
-3. Drop the `.penpot` file onto the plugin UI (or click to browse).
-4. Choose options (pages, libraries, prototype) and click **Import**.
-5. Open the imported pages in Figma’s Pages panel. Review warnings for missing fonts, unavailable images or copies kept as editable layers.
+In the 0.3.1 development pipeline:
 
-## Development
+- [UI](src/ui/) reads archive windows, converts media when necessary and shows progress. Only one batch is outstanding at a time.
+- [Shared code](src/shared/) indexes hierarchy and dependencies, converts Penpot values and streams up to 128 layers or about 1 MiB of source JSON per batch, except for larger individual entries.
+- [Figma sandbox](src/sandbox/) builds definitions before copies, applies overrides, checkpoints created IDs, finishes layouts and links prototype targets.
 
 ```bash
-npm install
-npm run build      # production build (vite UI + esbuild sandbox)
-npm run typecheck  # strict TypeScript check
-npm test           # vitest unit tests
-npm run verify:dist # sanity-check built artifacts against manifest.json
+npm run typecheck
+npm test
+# 0.3.1 development build only:
+PENPOT_STRESS=1 npm test -- tests/scale.test.ts
 ```
 
-### Project layout
+The optional scale test imports 500,000 rectangles on one page and across 20 pages using ZIP64 archives and a simulated host. It tests the pipeline, **not native Figma capacity or rendering speed**. Archive indexes and editable nodes still use memory proportional to the document.
 
-```
-src/
-  ui/        Plugin UI iframe (drag & drop, WebP→PNG, progress, warnings)
-  sandbox/   Figma plugin runtime (node creation, paints, text, libraries, prototype)
-  shared/    Penpot format types, parser, pure converters (unit-tested)
-tests/       Vitest suites (parser fixtures + converters)
-scripts/     Build helpers (sandbox bundle with inlined UI, dist verification)
-```
+[CI](.github/workflows/ci.yml) checks types, runs the standard tests, builds and verifies the plugin. The [release workflow](.github/workflows/release.yml) packages `manifest.json` and `dist/` for version tags.
 
-### Architecture
-
-1. **UI iframe** indexes the ZIP, parses entries with bounded concurrency and transfers each media object once, preserving all its references.
-2. **Sandbox** registers images, imports variables and styles, indexes each page’s parent/child links and builds layers. It resolves instances and prototype targets after all pages are available.
-3. **Shared converters** are pure functions (colors, matrices, path segments, gradient transforms, text runs, tokens) covered by unit tests.
-
-## Testing
-
-- `npm test` — ZIP parsing, media transfer, converters and mocked Figma imports, including large pages, disconnected layers and component overrides.
-- `npm run typecheck` — strict `tsc --noEmit`.
-- `npm run build && npm run verify:dist` — ensures `dist/code.js` + `dist/index.html` exist and match `manifest.json`.
-- CI runs all of the above on every PR ([ci.yml](.github/workflows/ci.yml)).
-
-## Releases & CI/CD
-
-- **CI** ([ci.yml](.github/workflows/ci.yml)): typecheck → test → build → dist verification on every push to `main` and every PR.
-- **Release** ([release.yml](.github/workflows/release.yml)): push a tag `v*.*.*` (or run manually) to build, test, and publish a GitHub release with `penpot-to-figma-<version>.zip` containing `manifest.json` + `dist/`.
-
-```bash
-git tag v0.1.0 && git push origin v0.1.0   # triggers the release workflow
-```
-
-## Limitations
-
-- **Booleans** without source operands use their vector outline when available.
-- **Radial gradients** use an approximation of Penpot's gradient coordinate model.
-- **Percentage grid tracks** use fixed child positions. Asymmetric stroke caps and per-side strokes are best-effort.
-- **Fonts** depend on what's available in Figma; missing fonts fall back to Inter with a warning.
-- **Images** larger than Figma's limits or in unsupported formats are skipped with a warning.
-- **Component copies** without a matching definition or with incompatible overrides stay editable but unlinked. Token themes and component variants do not map one-to-one.
-- Only current `.penpot` ZIP+JSON exports are supported; deprecated Penpot v1 binary exports are not.
+</details>
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+[MIT](LICENSE). Independent project, not affiliated with Penpot or Figma.
