@@ -52,12 +52,23 @@ function installFigmaMock() {
   };
 
   const initialPage = makeNode('PAGE');
+  initialPage.loadAsync = async () => undefined;
   pages.push(initialPage);
+
+  type MockCollection = { name: string; modes: Array<{ modeId: string }> };
+  const variableCollections: MockCollection[] = [];
+  const variablesCreated: Array<{ name: string; type: string; values: Map<string, unknown> }> = [];
+  const paintStyles: Array<Record<string, unknown>> = [];
+  const textStyles: Array<Record<string, unknown>> = [];
 
   const figmaMock = {
     currentPage: initialPage,
+    setCurrentPageAsync: async (page: MockNode) => {
+      figmaMock.currentPage = page;
+    },
     createPage: () => {
       const page = makeNode('PAGE');
+      page.loadAsync = async () => undefined;
       pages.push(page);
       return page;
     },
@@ -69,11 +80,40 @@ function installFigmaMock() {
     createNodeFromSvg: () => makeNode('FRAME'),
     createImage: () => ({ hash: `image-${++nextId}` }),
     loadFontAsync: async () => undefined,
-    getNodeByIdAsync: async (id: string) => nodes.get(id) ?? null
+    getNodeByIdAsync: async (id: string) => nodes.get(id) ?? null,
+    getLocalPaintStylesAsync: async () => paintStyles,
+    getLocalTextStylesAsync: async () => textStyles,
+    createPaintStyle: () => {
+      const style: Record<string, unknown> = { name: '', paints: [] };
+      paintStyles.push(style);
+      return style;
+    },
+    createTextStyle: () => {
+      const style: Record<string, unknown> = { name: '' };
+      textStyles.push(style);
+      return style;
+    },
+    createComponent: () => makeNode('COMPONENT'),
+    variables: {
+      getLocalVariableCollectionsAsync: async () => variableCollections,
+      createVariableCollection: (name: string) => {
+        const collection = { name, modes: [{ modeId: `mode-${variableCollections.length + 1}` }] };
+        variableCollections.push(collection);
+        return collection;
+      },
+      createVariable: (name: string, _collection: MockCollection, type: string) => {
+        const variable = { name, type, values: new Map<string, unknown>() };
+        variablesCreated.push(variable);
+        return {
+          ...variable,
+          setValueForMode: (modeId: string, value: unknown) => variable.values.set(modeId, value)
+        };
+      }
+    }
   };
 
   vi.stubGlobal('figma', figmaMock);
-  return { pages };
+  return { pages, variableCollections, variablesCreated, paintStyles, textStyles };
 }
 
 afterEach(() => {
@@ -145,5 +185,26 @@ describe('importDocument', () => {
     expect(result.message).toContain('across 1 pages');
     expect(pages).toHaveLength(2);
     expect(pages[1]!.children[0]?.children).toHaveLength(2);
+  });
+
+  it('uses async dynamic-page APIs for tokens and library styles', async () => {
+    const { variablesCreated, paintStyles, textStyles } = installFigmaMock();
+    const doc = await parsePenpotFile(await buildFixture());
+    const file = doc.files[0]!;
+    file.tokens = {
+      color: {
+        primary: { $value: '#3366ff', $type: 'color' }
+      }
+    };
+    file.colors.set('color-1', { id: 'color-1', name: 'Primary', color: '#3366ff' });
+    file.typographies.set('typography-1', { id: 'typography-1', name: 'Body', fontFamily: 'Inter', fontSize: '16' });
+
+    const result = await importDocument(doc, { createPages: true, skipPrototype: true });
+
+    expect(result.success).toBe(true);
+    expect(variablesCreated).toHaveLength(1);
+    expect(variablesCreated[0]?.type).toBe('COLOR');
+    expect(paintStyles[0]?.name).toBe('Primary');
+    expect(textStyles[0]?.name).toBe('Body');
   });
 });

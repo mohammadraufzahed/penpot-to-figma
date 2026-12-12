@@ -19,7 +19,7 @@ export async function createVariables(fileData: PenpotFileData, warnings: Warnin
   const result = new Map<string, Variable>();
   if (plans.length === 0) return result;
 
-  const collections = figma.variables.getLocalVariableCollections();
+  const collections = await figma.variables.getLocalVariableCollectionsAsync();
   let collection = collections.find(c => c.name === 'Penpot Tokens');
   if (!collection) {
     collection = figma.variables.createVariableCollection('Penpot Tokens');
@@ -86,7 +86,7 @@ export async function createStyles(fileData: PenpotFileData, warnings: WarningCo
     try {
       const name = sanitizeName(color.name ?? color.id);
       let style: PaintStyle | null = null;
-      const existing = figma.getLocalPaintStyles().find(s => s.name === name);
+      const existing = (await figma.getLocalPaintStylesAsync()).find(s => s.name === name);
       if (existing) {
         style = existing;
       } else {
@@ -117,7 +117,7 @@ export async function createStyles(fileData: PenpotFileData, warnings: WarningCo
     try {
       const name = sanitizeName(typo.name ?? typo.id);
       let style: TextStyle | null = null;
-      const existing = figma.getLocalTextStyles().find(s => s.name === name);
+      const existing = (await figma.getLocalTextStylesAsync()).find(s => s.name === name);
       if (existing) {
         style = existing;
       } else {

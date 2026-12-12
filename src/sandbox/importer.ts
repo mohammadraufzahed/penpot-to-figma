@@ -81,7 +81,8 @@ export async function importDocument(
         try {
           pageNode = figma.createPage();
           pageNode.name = sanitize(pageName);
-          figma.currentPage = pageNode;
+          await pageNode.loadAsync();
+          await figma.setCurrentPageAsync(pageNode);
           targetParent = pageNode;
           pageNodeIdByPageId.set(pageMeta.id, pageNode.id);
         } catch {
@@ -151,7 +152,7 @@ export async function importDocument(
 
     // Restore original page.
     try {
-      figma.currentPage = currentPage;
+      await figma.setCurrentPageAsync(currentPage);
     } catch {
       // ignore
     }
