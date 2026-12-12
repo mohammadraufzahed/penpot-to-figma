@@ -1,6 +1,6 @@
 {
   "name": "penpot-to-figma",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Figma plugin that imports .penpot files (Penpot → Figma)",
   "type": "module",
