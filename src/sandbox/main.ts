@@ -1,4 +1,6 @@
 import type { SandboxToUIMessage, UIToSandboxMessage } from '../shared/messages';
+import type { PenpotDocument } from '../shared/penpot';
+import { deserializePenpotDocument } from '../shared/transfer';
 import { importDocument } from './importer';
 
 figma.showUI(__html__, { width: 420, height: 560, themeColors: true });
@@ -16,7 +18,14 @@ figma.ui.onmessage = async (msg: UIToSandboxMessage) => {
   if (msg.type !== 'import') return;
 
   try {
-    const result = await importDocument(msg.document, msg.options ?? {}, progress => {
+    let decodedDocument: PenpotDocument;
+    try {
+      decodedDocument = deserializePenpotDocument(msg.document);
+    } catch (err) {
+      throw new Error(`decoding transferred document: ${err instanceof Error ? err.message : String(err)}`);
+    }
+
+    const result = await importDocument(decodedDocument, msg.options ?? {}, progress => {
       post({ type: 'progress', progress });
     });
     post({

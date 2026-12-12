@@ -17,6 +17,15 @@ type ProgressFn = (progress: ImportProgress) => void;
 
 const MAX_PAGES = 50;
 
+async function withContext<T>(context: string, action: () => Promise<T> | T): Promise<T> {
+  try {
+    return await action();
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    throw new Error(`${context}: ${message}`);
+  }
+}
+
 export async function importDocument(
   doc: PenpotDocument,
   options: ImportOptions,
@@ -31,7 +40,7 @@ export async function importDocument(
 
   // --- 1. Register images ---
   progress('images', 0, 1, 'Registering images…');
-  const hashById = await registerImages(doc);
+  const hashById = await withContext('registering images', () => registerImages(doc));
   const imageHashes = new Set(hashById.values());
   stats.images = imageHashes.size;
 
@@ -51,11 +60,11 @@ export async function importDocument(
     progress('libraries', pageIndex, doc.files.length, `Importing libraries for "${fileData.meta.name}"…`);
 
     // Libraries phase (variables, styles, components).
-    const variables = options.skipLibraries ? new Map() : await createVariables(fileData, warnings);
+    const variables = options.skipLibraries ? new Map() : await withContext(`creating variables for "${fileData.meta.name}"`, () => createVariables(fileData, warnings));
     stats.variables += variables.size;
 
     if (!options.skipLibraries) {
-      await createStyles(fileData, warnings);
+      await withContext(`creating library styles for "${fileData.meta.name}"`, () => createStyles(fileData, warnings));
     }
 
     // --- Pages ---
@@ -107,7 +116,7 @@ export async function importDocument(
       // Import root shape (or all top-level shapes if no root).
       const importedRoots: SceneNode[] = [];
       if (rootShape) {
-        const node = await createNodeForShape(rootShape, ctx, targetParent);
+        const node = await withContext(`importing root shape "${rootShape.name ?? rootShape.id}"`, () => createNodeForShape(rootShape, ctx, targetParent));
         if (node) {
           importedRoots.push(node);
           stats.nodes++;
@@ -119,7 +128,7 @@ export async function importDocument(
         // No explicit root: import top-level shapes (those without parentId).
         for (const shape of pageShapes.values()) {
           if (shape.parentId) continue;
-          const node = await createNodeForShape(shape, ctx, targetParent);
+          const node = await withContext(`importing shape "${shape.name ?? shape.id}"`, () => createNodeForShape(shape, ctx, targetParent));
           if (node) {
             importedRoots.push(node);
             stats.nodes++;
@@ -132,20 +141,20 @@ export async function importDocument(
 
       // Import children recursively for root shapes.
       for (const root of importedRoots) {
-        await importChildren(root, pageShapes, ctx, stats, nodeIdByShapeId, nodeByShapeId);
+        await withContext(`importing children of "${root.name ?? root.id}"`, () => importChildren(root, pageShapes, ctx, stats, nodeIdByShapeId, nodeByShapeId));
       }
 
       // Components for this page.
       if (!options.skipLibraries) {
         progress('components', pageIndex, pages.length, `Creating components for "${pageMeta.name}"…`);
-        const componentMap = await createComponents(fileData, pageShapes, async (shape, parent) => {
+        const componentMap = await withContext(`creating components for "${fileData.meta.name}"`, () => createComponents(fileData, pageShapes, async (shape, parent) => {
           const node = await createNodeForShape(shape, { ...ctx, parentOpacity: 1 }, parent);
           if (node) {
             stats.nodes++;
             if (node.type === 'TEXT') stats.textNodes++;
           }
           return node;
-        }, warnings);
+        }, warnings));
         stats.components += componentMap.size;
       }
     }
@@ -161,7 +170,7 @@ export async function importDocument(
   // --- Prototype interactions ---
   if (!options.skipPrototype) {
     progress('prototype', 0, 1, 'Applying prototype interactions…');
-    await applyPrototypeInteractions(doc, prototypeCtx, nodeIdByShapeId, stats);
+    await withContext('applying prototype interactions', () => applyPrototypeInteractions(doc, prototypeCtx, nodeIdByShapeId, stats));
   }
 
   stats.warnings = warnings.warnings.length;
@@ -191,7 +200,7 @@ async function importChildren(
   for (const childId of childIds) {
     const child = pageShapes.get(childId);
     if (!child) continue;
-    const node = await createNodeForShape(child, ctx, parentNode as BaseNode & ChildrenMixin);
+    const node = await withContext(`importing shape "${child.name ?? child.id}"`, () => createNodeForShape(child, ctx, parentNode as BaseNode & ChildrenMixin));
     if (!node) continue;
     stats.nodes++;
     if (node.type === 'TEXT') stats.textNodes++;
