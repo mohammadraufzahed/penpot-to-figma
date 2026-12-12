@@ -1,7 +1,7 @@
-import type { PenpotDocument } from './penpot';
+import type { TransferPenpotDocument } from './transfer';
 
 export type UIToSandboxMessage =
-  | { type: 'import'; document: PenpotDocument; options?: ImportOptions }
+  | { type: 'import'; document: TransferPenpotDocument; options?: ImportOptions }
   | { type: 'cancel' };
 
 export interface ImportOptions {

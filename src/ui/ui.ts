@@ -1,5 +1,6 @@
 import { parsePenpotFile } from '../shared/parser';
-import type { PenpotDocument, PenpotMediaEntry } from '../shared/penpot';
+import { serializePenpotDocument } from '../shared/transfer';
+import type { PenpotDocument } from '../shared/penpot';
 import type { ImportOptions, SandboxToUIMessage } from '../shared/messages';
 
 const dropzone = document.getElementById('dropzone') as HTMLLabelElement;
@@ -90,7 +91,12 @@ importBtn.addEventListener('click', () => {
   importBtn.disabled = true;
   setStatus('Importing…');
   setProgress(0);
-  parent.postMessage({ pluginMessage: { type: 'import', document: parsedDoc, options } }, '*');
+  try {
+    parent.postMessage({ pluginMessage: { type: 'import', document: serializePenpotDocument(parsedDoc), options } }, '*');
+  } catch (err) {
+    importBtn.disabled = false;
+    setStatus(`Error sending import: ${err instanceof Error ? err.message : String(err)}`);
+  }
 });
 
 window.onmessage = (event: MessageEvent) => {
