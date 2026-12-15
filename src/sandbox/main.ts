@@ -3,13 +3,14 @@ import { ImportSession } from './importer';
 
 figma.showUI(__html__, { width: 440, height: 660, themeColors: true });
 
-function post(message: SandboxToUIMessage) { figma.ui.postMessage(message); }
-
 let active: ImportSession | undefined;
 let busy = false;
 let next = 0;
 
-figma.ui.onmessage = async (msg: UIToSandboxMessage) => {
+figma.ui.onmessage = async (msg: (UIToSandboxMessage | { type: 'ping' }) & { session: string }) => {
+  const { session } = msg;
+  function post(message: SandboxToUIMessage | { type: 'ready' }) { figma.ui.postMessage({ ...message, session }); }
+  if (msg.type === 'ping') { post({ type: 'ready' }); return; }
   if (msg.type !== 'chunk') {
     active?.control(msg.type);
     if (msg.type === 'cancel' && !busy) {

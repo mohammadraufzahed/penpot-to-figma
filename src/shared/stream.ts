@@ -32,12 +32,14 @@ export async function streamArchive(archive: Archive, options: ImportOptions, se
   if (!pages.length) throw new Error('No pages in the selected range');
   const entries = pages.reduce((sum, p) => sum + archive.count(p.id), 0);
   let scanned = 0, last = 0, roots = 0, total = 0;
+  let pageName = pages[0].name;
   async function tick(count: number) {
     scanned += count;
     signal.throwIfAborted();
-    if (Date.now() - last < 32) return;
+    if (Date.now() - last < 80 && !(count && scanned === entries)) return;
     last = Date.now();
-    await onProgress({ phase: 'index', current: scanned, total: entries, message: 'Indexing layers and references…' });
+    await onProgress({ phase: 'index', page: pageName, current: scanned, total: entries,
+      message: count ? 'Reading layer entries…' : 'Resolving the layer hierarchy…' });
     await new Promise(resolve => setTimeout(resolve, 0));
     signal.throwIfAborted();
   }
@@ -59,6 +61,7 @@ export async function streamArchive(archive: Archive, options: ImportOptions, se
     }
   }
   for (const page of pages) {
+    pageName = page.name;
     const plan = new PagePlan(page, archive.count(page.id));
     await indexPage(plan, archive.scan(page.id, signal), mains, targets, warnings, tick);
     select(plan, Math.max(0, (options.fromRoot ?? 1) - 1 - roots), Math.max(0, (options.toRoot ?? Infinity) - roots));

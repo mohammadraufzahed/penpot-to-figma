@@ -1,7 +1,6 @@
-import { openArchive, type Archive } from '../shared/parser';
-import { streamArchive } from '../shared/stream';
 import type { ImportChunk, ImportOptions, ImportProgress, ImportResult, ImportStats, SandboxToUIMessage, UIToSandboxMessage } from '../shared/messages';
 import type { PenpotMediaEntry } from '../shared/penpot';
+import ArchiveWorker from './worker?worker&inline';
 
 const el = (id: string) => document.getElementById(id)!;
 const input = (id: string) => el(id) as HTMLInputElement;
@@ -24,7 +23,7 @@ const phases: Record<string, string> = {
 };
 
 const units: Record<string, string> = { layers: ' layers', index: ' entries', layout: ' containers', order: ' moves', prototype: ' interactions' };
-let archive: Archive | undefined;
+let archiveWorker: Worker | undefined;
 let opening: AbortController | undefined;
 let chunkId = 0;
 
@@ -40,10 +39,10 @@ function status(message: string, error = false): void {
 }
 
 function setup(message: string, error = false): void {
-  state(error ? 'Check file' : archive ? 'Ready' : 'Local only', error ? 'waiting' : '');
+  state(error ? 'Check file' : archiveWorker ? 'Ready' : 'Local only', error ? 'waiting' : '');
   options.hidden = false;
   el('dashboard').hidden = true;
-  importBtn.disabled = !archive;
+  importBtn.disabled = !archiveWorker;
   status(message, error);
 }
 
@@ -109,11 +108,13 @@ function duration(seconds: number): string {
   return `${hours ? `${hours}h ` : ''}${minutes || hours ? `${minutes}m ` : ''}${Math.floor(seconds % 60)}s`;
 }
 
-function post(message: UIToSandboxMessage): void {
-  parent.postMessage({ pluginMessage: message }, '*');
-}
-
-async function run(source: Archive, settings: ImportOptions): Promise<void> {
+async function run(worker: Worker, settings: ImportOptions): Promise<void> {
+  const session = crypto.getRandomValues(new Uint32Array(4)).join('-');
+  function post(message: UIToSandboxMessage | { type: 'ping' }) {
+    parent.postMessage({ pluginMessage: { ...message, session } }, '*');
+  }
+  let connected!: () => void;
+  const ready = new Promise<void>(resolve => { connected = resolve; });
   const controller = new AbortController();
   const { signal } = controller;
   let started = false;
@@ -130,8 +131,8 @@ async function run(source: Archive, settings: ImportOptions): Promise<void> {
   let layers = 0, total = 0;
   let layerEnd: number | undefined;
   let sampleTime = 0, sampleNodes = 0, recentSpeed = 0;
-  let phase = '';
-  let description = 'Preparing import…';
+  let phase = 'Connecting to Figma';
+  let description = 'Checking the Figma connection before indexing…';
   let lastActivity = performance.now();
   let disconnected = false;
   let stopWaiting!: () => void;
@@ -143,6 +144,11 @@ async function run(source: Archive, settings: ImportOptions): Promise<void> {
     if ((paused && !signal.aborted) || result || disconnected) return;
     const idle = performance.now() - lastActivity;
     if (!signal.aborted) state(idle < 1500 ? 'Live' : `Updated ${Math.floor(idle / 1000)}s ago`, idle >= 15000 ? 'waiting' : 'live');
+    if (phase === 'Connecting to Figma' && idle >= 15000 && !signal.aborted) {
+      failure = 'Figma did not answer the connection check. No layers were changed. Reopen the plugin before retrying.';
+      cancel();
+      return;
+    }
     if (signal.aborted) {
       if (idle < 15000) return;
       // Never start another writer if the previous sandbox might still be running.
@@ -152,7 +158,7 @@ async function run(source: Archive, settings: ImportOptions): Promise<void> {
       pending = undefined;
       finish();
     } else if (idle >= 120000) {
-      const location = [phases[phase] ?? 'Preparation', el('page').textContent, el('amount').textContent].filter(Boolean).join(' · ');
+      const location = [phases[phase] ?? phase, el('page').textContent, el('amount').textContent].filter(Boolean).join(' · ');
       failure = `No progress for two minutes: ${location}.`;
       cancel();
     } else if (idle >= 15000) {
@@ -199,8 +205,10 @@ async function run(source: Archive, settings: ImportOptions): Promise<void> {
   }
 
   function receive(event: MessageEvent): void {
-    const msg = event.data?.pluginMessage as SandboxToUIMessage | undefined;
-    if (event.source !== parent || !started || !msg) return;
+    const msg = event.data?.pluginMessage as ((SandboxToUIMessage | { type: 'ready' }) & { session: string }) | undefined;
+    if (msg?.session !== session) return;
+    if (msg.type === 'ready') { connected(); return; }
+    if (!started) return;
     if (msg.type === 'progress') update(msg.progress);
     if (msg.type === 'ack' && pending && msg.id === pending.id) {
       if (msg.progress) update(msg.progress);
@@ -231,7 +239,10 @@ async function run(source: Archive, settings: ImportOptions): Promise<void> {
       signal.throwIfAborted();
     }
     lastActivity = performance.now();
-    if (chunk.kind === 'start') total = chunk.total;
+    if (chunk.kind === 'start') {
+      total = chunk.total;
+      update({ phase: 'Starting Figma import', current: 0, total: 0, message: 'Index complete. Opening the import checkpoint…' });
+    }
     if (chunk.kind === 'layers' && layerStart === undefined) sampleTime = layerStart = elapsed();
     await new Promise<void>((resolve, reject) => {
       const id = ++chunkId;
@@ -242,6 +253,7 @@ async function run(source: Archive, settings: ImportOptions): Promise<void> {
   }
 
   function cancel(): void {
+    worker.postMessage({ type: 'cancel' });
     lastActivity = performance.now();
     controller.abort();
     stopWaiting();
@@ -259,6 +271,7 @@ async function run(source: Archive, settings: ImportOptions): Promise<void> {
       paused = undefined;
       resume?.();
       resume = undefined;
+      worker.postMessage({ type: 'resume' });
       if (started) post({ type: 'resume' });
       pauseBtn.textContent = 'Pause';
       state('Resuming');
@@ -266,6 +279,7 @@ async function run(source: Archive, settings: ImportOptions): Promise<void> {
     } else {
       pausedAt = performance.now();
       paused = new Promise<void>(resolve => { resume = resolve; });
+      worker.postMessage({ type: 'pause' });
       if (started) post({ type: 'pause' });
       pauseBtn.textContent = 'Resume';
       state('Paused');
@@ -282,12 +296,34 @@ async function run(source: Archive, settings: ImportOptions): Promise<void> {
   const timer = window.setInterval(watch, 1000);
   window.addEventListener('message', receive);
   try {
-    await Promise.race([streamArchive(source, settings, send, signal, update), stopped]);
+    el('phase').textContent = phase;
+    post({ type: 'ping' });
+    await Promise.race([ready, stopped]);
+    signal.throwIfAborted();
+    await update({ phase: 'index', current: 0, total: 0, message: 'Connected. Reading the first page…' });
+    signal.throwIfAborted();
+    await Promise.race([new Promise<void>((resolve, reject) => {
+      worker.onerror = event => reject(new Error(event.message || 'Archive worker stopped'));
+      worker.onmessage = ({ data: msg }) => {
+        if (msg.type === 'chunk') void send(msg.chunk).then(() => {
+          if (!signal.aborted) worker.postMessage({ type: 'ack', id: msg.id });
+        }).catch(reject);
+        else if (msg.type === 'progress') update(msg.progress);
+        else if (msg.type === 'done') resolve();
+        else if (msg.type === 'error') reject(new Error(msg.message));
+      };
+      worker.postMessage({ type: 'start', options: settings });
+    }), stopped]);
   } catch (err) {
     if (!signal.aborted) {
       failure = err instanceof Error ? err.message : String(err);
       if (started && !result) cancel();
     }
+  }
+  worker.onmessage = worker.onerror = null;
+  if (failure || signal.aborted) {
+    worker.terminate();
+    archiveWorker = undefined;
   }
   // The sandbox retains ownership until the final response, including cancellation between chunks.
   if (started) await terminal;
@@ -321,8 +357,8 @@ async function run(source: Archive, settings: ImportOptions): Promise<void> {
 
 options.onsubmit = event => {
   event.preventDefault();
-  if (!archive || options.hidden) return;
-  void run(archive, {
+  if (!archiveWorker || options.hidden) return;
+  void run(archiveWorker, {
     createPages: input('optPages').checked,
     skipLibraries: !input('optLibraries').checked,
     skipPrototype: !input('optPrototype').checked,
@@ -359,8 +395,8 @@ async function handleFile(file: File): Promise<void> {
   opening?.abort();
   opening = new AbortController();
   const { signal } = opening;
-  const previous = archive;
-  archive = undefined;
+  archiveWorker?.terminate();
+  archiveWorker = undefined;
   const size = file.size < 1048576 ? `${format(file.size / 1024)} KB` : `${format(file.size / 1048576)} MB`;
   el('fileName').title = el('fileName').textContent = file.name;
   el('fileInfo').textContent = size;
@@ -378,21 +414,24 @@ async function handleFile(file: File): Promise<void> {
     setup('Preparation cancelled. Choose a file to start again.');
   };
   try {
-    await previous?.close();
+    const worker = new ArchiveWorker();
+    signal.addEventListener('abort', () => worker.terminate(), { once: true });
+    const { pages, entries, components, media } = await new Promise<{ pages: number; entries: number; components: number; media: number }>((resolve, reject) => {
+      signal.addEventListener('abort', () => reject(new Error('Cancelled')), { once: true });
+      worker.onerror = event => { worker.terminate(); reject(new Error(event.message || 'Background worker unavailable')); };
+      worker.onmessage = ({ data }) => {
+        if (data.type === 'ready') resolve(data);
+        else if (data.type === 'error') { worker.terminate(); reject(new Error(data.message)); }
+      };
+      worker.postMessage({ type: 'open', file });
+    });
     if (signal.aborted) return;
-    const source = await openArchive(file, signal);
-    if (signal.aborted) return await source.close();
-    archive = source;
-    let pages = 0, entries = 0, components = 0;
-    for (const data of archive.doc.files) {
-      pages += data.pages.length;
-      components += data.components.size;
-      for (const page of data.pages) entries += archive.count(page.id);
-    }
+    worker.onmessage = worker.onerror = null;
+    archiveWorker = worker;
     fromPage.max = toPage.max = String(pages);
     toPage.placeholder = String(pages);
     el('fileInfo').textContent = `${size} · ${format(pages)} ${pages === 1 ? 'page' : 'pages'} · ${format(entries)} ${entries === 1 ? 'entry' : 'entries'}`;
-    setup(`Ready to import · ${format(components)} components · ${format(archive.imageCount)} media items`);
+    setup(`Ready to import · ${format(components)} components · ${format(media)} media items`);
   } catch (err) {
     if (!signal.aborted) setup(`Could not read archive: ${err instanceof Error ? err.message : String(err)}`, true);
   }

@@ -79,10 +79,11 @@ export async function indexPage(plan: PagePlan, batches: AsyncIterable<PenpotSha
   // Explicit stack: pathological depth must not depend on the JS call stack.
   const path: number[] = [];
   if (root !== undefined) linked[root] = 2;
-  function visit(start: number) {
+  async function visit(start: number) {
     plan.roots.push(plan.length);
     let i = start;
     while (i >= 0) {
+      if (++ops % 8192 === 0) await tick(0);
       if (linked[i] !== 2) {
         linked[i] = 2;
         if (path.length) plan.counts[path[path.length - 1]]++;
@@ -90,15 +91,18 @@ export async function indexPage(plan: PagePlan, batches: AsyncIterable<PenpotSha
         plan.order[plan.length++] = i;
         if (first[i] >= 0) { path.push(i); i = first[i]; continue; }
       }
-      while (path.length && next[i] < 0) i = path.pop()!;
+      while (path.length && next[i] < 0) {
+        i = path.pop()!;
+        if (++ops % 8192 === 0) await tick(0);
+      }
       i = path.length ? next[i] : -1;
     }
   }
-  if (root !== undefined) for (let i = first[root]; i >= 0; i = next[i]) visit(i);
-  for (let i = 0; i < size; i++) if (!linked[i]) visit(i);
+  if (root !== undefined) for (let i = first[root]; i >= 0; i = next[i]) await visit(i);
+  for (let i = 0; i < size; i++) if (!linked[i]) await visit(i);
   for (let i = 0; i < size; i++) if (linked[i] !== 2) {
     warnings.add('Recovered disconnected cycle at page level', { id: plan.ids[i] });
-    visit(i);
+    await visit(i);
   }
 }
 
