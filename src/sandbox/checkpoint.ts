@@ -13,8 +13,9 @@ export class Checkpoint {
   readonly recovering: boolean;
 
   constructor(source: string, options: ImportOptions) {
-    const identity = JSON.stringify([3, source, options.createPages !== false, !!options.skipLibraries, !!options.skipPrototype,
-      options.fromPage, options.toPage, options.fromRoot, options.toRoot]);
+    const destination = options.destination === 'sections' ? `sections:${figma.currentPage.id}` : options.destination !== 'current';
+    const identity = JSON.stringify([3, source, destination, !!options.skipLibraries, !!options.skipPrototype,
+      options.pageNumbers ?? options.fromPage, options.toPage, options.fromRoot, options.toRoot]);
     this.key = `penpot:${identity}`;
     const previous = options.resume !== false && this.root?.getPluginData(this.key);
     this.recovering = !!previous;
@@ -35,6 +36,19 @@ export class Checkpoint {
     const page = create();
     this.root?.setPluginData(key, page.id);
     return page;
+  }
+
+  async section(id: string, page: PageNode, create: () => SectionNode): Promise<SectionNode> {
+    const key = this.field(`section:${id}`);
+    const saved = this.recovering && this.root.getPluginData(key);
+    if (saved) {
+      const node = await figma.getNodeByIdAsync(saved);
+      if (node?.type !== 'SECTION' || node.parent?.id !== page.id) throw new Error('Checkpoint section removed or moved. Restore it before resuming.');
+      return node;
+    }
+    const section = create();
+    this.root.setPluginData(key, section.id);
+    return section;
   }
 
   base(page: PageNode): number {

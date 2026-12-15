@@ -25,13 +25,16 @@ async function open(file: File): Promise<void> {
   await archive?.close();
   abort = new AbortController();
   archive = await openArchive(file, abort.signal);
-  let pages = 0, entries = 0, components = 0;
+  const names: string[] = [];
+  let entries = 0, components = 0;
   for (const data of archive.doc.files) {
-    pages += data.pages.length;
     components += data.components.size;
-    for (const page of data.pages) entries += archive.count(page.id);
+    for (const page of data.pages) {
+      names.push(archive.doc.files.length > 1 ? `${data.meta.name} / ${page.name}` : page.name);
+      entries += archive.count(page.id);
+    }
   }
-  self.postMessage({ type: 'ready', pages, entries, components, media: archive.imageCount });
+  self.postMessage({ type: 'ready', names, entries, components, media: archive.imageCount });
 }
 
 async function start(options: ImportOptions): Promise<void> {

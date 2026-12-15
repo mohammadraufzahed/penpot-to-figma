@@ -26,6 +26,8 @@ interface OpenLayer {
 }
 interface Destination {
   page: PageNode;
+  container: PageNode | SectionNode;
+  origin?: Mat3;
   early: { index: number; node: SceneNode }[];
   roots: number;
 }
@@ -47,8 +49,11 @@ export class ImportSession {
   private phase = 'libraries';
   private step?: { current: number; total: number; message: string };
   private page?: PageNode;
+  private sourcePage?: string;
   private layerName?: string;
   private base = 0;
+  private nextSectionX = 0;
+  private createdPages = 0;
   private deadline = Date.now() + 12;
   private lastProgress = 0;
   private wake?: () => void;
@@ -66,7 +71,7 @@ export class ImportSession {
   }
 
   progress(): ImportProgress {
-    return { ...this.stats, phase: this.phase, page: this.page?.name, layer: this.phase === 'layers' ? this.layerName : undefined,
+    return { ...this.stats, phase: this.phase, page: this.sourcePage ?? this.page?.name, layer: this.phase === 'layers' ? this.layerName : undefined,
       warnings: this.warnings.size, current: this.stats.nodes, total: this.start.total, ...this.step };
   }
 
@@ -128,9 +133,9 @@ export class ImportSession {
     const { shape, depth, children } = item;
     if (this.stack.length !== depth) await this.close(depth);
     const outer = this.stack[depth - 1];
-    const parent = outer?.parent ?? dest.page;
+    const parent = outer?.parent ?? dest.container;
     const index = outer ? outer.child++ : dest.roots++;
-    const geo = shapeGeometry(shape, outer?.inverse);
+    const geo = shapeGeometry(shape, outer ? outer.inverse : dest.origin);
     const restored = await this.checkpoint.lookup(offset, parent);
     const inherited = outer?.overrides?.[index];
     if (outer?.overrides && !inherited) throw new Error(`Native instance structure changed at ${shape.name}`);
@@ -219,16 +224,44 @@ export class ImportSession {
       }
       case 'page': {
         const meta = chunk.page;
+        const mode = this.start.options.destination ?? 'pages';
         const page = await this.checkpoint.page(meta.id, () => {
-          if (this.start.options.createPages === false) return this.original;
-          const created = figma.createPage();
+          if (mode !== 'pages') return this.original;
+          let created: PageNode;
+          try { created = figma.createPage(); }
+          catch (err) {
+            if (!/starter plan|page limit|limited to .*pages/i.test(String(err))) throw err;
+            throw new Error(`Figma page limit: ${this.createdPages} new pages created in this run; ${this.stats.nodes} layers processed and ${this.stats.variables} variables prepared. Partial work was kept. Use sections to import without creating pages. (${String(err)})`);
+          }
+          this.createdPages++;
           created.name = meta.name;
           const bg = parseHexColor(meta.background);
           if (bg) created.backgrounds = [{ type: 'SOLID', color: { r: bg.r, g: bg.g, b: bg.b }, opacity: bg.a }];
           return created;
         });
-        if (!this.destinations.size && this.start.options.createPages === false) this.base = this.checkpoint.base(page);
-        this.destinations.set(meta.id, { page, early: [], roots: 0 });
+        if (!this.destinations.size && mode === 'current') this.base = this.checkpoint.base(page);
+        let container: SectionNode | PageNode = page, origin: Mat3 | undefined;
+        if (mode === 'sections') {
+          const b = chunk.bounds ?? { left: 0, top: 0, right: 0, bottom: 0 };
+          const padding = 64;
+          origin = { ...IDENTITY, e: padding - b.left, f: padding - b.top };
+          container = await this.checkpoint.section(meta.id, page, () => {
+            if (!this.destinations.size) for (const child of page.children) {
+              const box = child.absoluteBoundingBox;
+              if (box) this.nextSectionX = Math.max(this.nextSectionX, box.x + box.width + padding);
+            }
+            const section = figma.createSection();
+            section.name = meta.name;
+            section.resizeWithoutConstraints(b.right - b.left + padding * 2, b.bottom - b.top + padding * 2);
+            section.x = this.nextSectionX;
+            section.y = 0;
+            const bg = parseHexColor(meta.background);
+            if (bg) section.fills = [{ type: 'SOLID', color: { r: bg.r, g: bg.g, b: bg.b }, opacity: bg.a }];
+            return section;
+          });
+          this.nextSectionX = container.x + container.width + padding;
+        }
+        this.destinations.set(meta.id, { page, container, origin, early: [], roots: 0 });
         this.stats.pages++;
         break;
       }
@@ -246,6 +279,7 @@ export class ImportSession {
         this.phase = 'layers';
         const dest = this.destinations.get(chunk.pageId);
         if (!dest) throw new Error(`Unknown destination ${chunk.pageId}`);
+        this.sourcePage = dest.container.name;
         if (this.page !== dest.page) {
           await this.close(0);
           this.page = dest.page;
@@ -275,6 +309,7 @@ export class ImportSession {
       case 'finish': {
         await this.stage('layout', this.stack.length, 'Finishing open containers…');
         await this.close(0);
+        this.sourcePage = undefined;
         let moves = 0;
         for (const dest of this.destinations.values()) moves += dest.early.length * 2;
         if (moves) await this.stage('order', moves, 'Restoring layer order…');
@@ -285,16 +320,16 @@ export class ImportSession {
           await dest.page.loadAsync();
           for (const { node } of dest.early) {
             await this.yieldIfNeeded();
-            dest.page.appendChild(node);
+            dest.container.appendChild(node);
             this.step!.current++;
           }
         }
         for (const dest of this.destinations.values()) {
-          if (this.start.options.createPages !== false) base = 0;
+          if (this.start.options.destination !== 'current') base = 0;
           for (const { index, node } of dest.early.sort((a, b) => a.index - b.index)) {
             await this.yieldIfNeeded();
             this.page = dest.page;
-            dest.page.insertChild(base + index, node);
+            dest.container.insertChild(base + index, node);
             this.step!.current++;
           }
           base += dest.roots;

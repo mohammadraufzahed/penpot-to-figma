@@ -33,7 +33,7 @@ describe('stream transport', () => {
       await Promise.resolve();
       busy = false;
     }, new AbortController().signal, () => undefined);
-    expect(events).toEqual(['start', 'library', 'page', 'media', 'layers', 'layers', 'layers', 'finish']);
+    expect(events).toEqual(['start', 'page', 'library', 'media', 'layers', 'layers', 'layers', 'finish']);
   });
 
   it('keeps file-wide shapes and bytes out of library packets', async () => {

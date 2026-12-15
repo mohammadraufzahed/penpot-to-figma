@@ -82,6 +82,16 @@
       .row, .range { justify-content: space-between; }
       .range { margin: 6px 0; }
       .range span { flex: 1; }
+      fieldset { border: 0; padding: 0; margin: 14px 0 0; }
+      legend { font-size: 13px; font-weight: 600; padding: 0; }
+      #destinationMode label { align-items: flex-start; }
+      #destinationMode input { margin-top: 3px; }
+      #pageList { max-height: 150px; overflow: auto; margin-top: 6px; }
+      #pageList label { overflow-wrap: anywhere; margin: 6px 0; }
+      #pageList input { flex: none; }
+      #pageChoice { margin: 10px 0; }
+      #pageChoice button { font-size: 12px; min-height: 28px; margin: 6px 4px 0 0; }
+      #options .actions { position: sticky; bottom: 0; padding: 6px 0; background: var(--figma-color-bg, Canvas); }
       input[type=number] { background: transparent; padding: 4px 6px; width: 90px; }
       input:invalid { border-color: var(--danger); }
       input[type=checkbox] { margin: 0; width: 15px; height: 15px; }
@@ -124,7 +134,12 @@
     </button>
     <div id="status" role="status">Choose an export to read it locally.</div>
     <form id="options">
-      <h2>Import range</h2>
+      <h2>Source pages</h2>
+      <details id="pageChoice" hidden>
+        <summary id="pageSummary"></summary>
+        <button type="button" id="allPages">Select all</button><button type="button" id="noPages">Clear selection</button>
+        <div id="pageList"></div>
+      </details>
       <div class="range">
         <span>Pages</span>
         <input type="number" min="1" id="fromPage" placeholder="1" aria-label="First page" /> to
@@ -135,9 +150,15 @@
         <input type="number" min="1" id="fromRoot" placeholder="1" aria-label="First top-level layer" /> to
         <input type="number" min="1" id="toRoot" placeholder="Last" aria-label="Last top-level layer" />
       </div>
-      <small>Leave blank for all. Top-level layers are numbered across the selected pages. Use separate ranges in separate Figma files.</small>
+      <small>Pick pages above or enter a range. Layer numbers span the selected pages. Leave blank for all layers.</small>
       <h2>Import options</h2>
-      <label><input type="checkbox" id="optPages" checked /> Create a Figma page per Penpot page</label>
+      <fieldset id="destinationMode">
+        <legend>Destination</legend>
+        <label><input type="radio" name="destination" value="sections" checked /> Named sections on this page (Starter friendly)</label>
+        <label><input type="radio" name="destination" value="pages" /> Separate Figma pages</label>
+        <label><input type="radio" name="destination" value="current" /> Merge into the current Figma page</label>
+      </fieldset>
+      <small id="destinationHint" aria-live="polite"></small>
       <label><input type="checkbox" id="optLibraries" checked /> Import tokens, styles and components</label>
       <label><input type="checkbox" id="optPrototype" checked /> Import prototype interactions</label>
       <label><input type="checkbox" id="optResume" checked /> Resume from a saved checkpoint if available</label>
@@ -174,6 +195,7 @@
       <div class="actions">
         <button id="cancelBtn">Cancel</button>
         <button class="primary" id="pauseBtn">Pause</button>
+        <button id="sectionRetry" hidden>Review section import options</button>
         <button id="backBtn" hidden>Back to import options</button>
       </div>
     </section>

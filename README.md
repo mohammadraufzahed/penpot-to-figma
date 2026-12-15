@@ -42,7 +42,9 @@ The plugin reads your export locally and creates objects in the open Figma docum
 
 ## Large files and recovery
 
-**Start with a range.** Leave the fields blank for everything, or choose inclusive page and top-level layer numbers starting at 1. Top-level numbering spans the selected pages. A parent and its descendants travel together. For example, import roots 1–500 into one Figma document, then open another and import 501 onward.
+For multi-page exports, the plugin defaults to one named section per source page on the current Figma page. Sections are arranged side by side and require no new Figma pages. Choose separate pages if your plan has room, or merge without sections to retain shared canvas coordinates. If Figma refuses a new page, the plugin stops and offers section options; it never deletes partial work or switches modes automatically. Changing destination mode starts a separate checkpoint.
+
+**Choose pages.** All pages are selected by default. Expand **Choose pages** to pick any combination, such as 1, 3 and 8, or enter a contiguous range. Changing the checklist clears the range. Top-level layer numbering spans the selected pages, starting at 1. Descendants travel with their parent.
 
 **Read the stage, not just the percentage.** The dashboard shows the latest layer, page, recent throughput and elapsed time. ETA covers layer creation only. Layout, stacking order and interactions can still be running after the last layer. Wait for **Import complete**. The last imported page stays open.
 

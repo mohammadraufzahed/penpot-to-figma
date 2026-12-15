@@ -3,7 +3,8 @@ import type { Library } from './transfer';
 import type { ImportWarning } from './convert/warnings';
 
 export interface ImportOptions {
-  createPages?: boolean;
+  pageNumbers?: number[];
+  destination?: 'pages' | 'sections' | 'current';
   skipPrototype?: boolean;
   skipLibraries?: boolean;
   fromPage?: number;
@@ -27,7 +28,7 @@ export interface LayerRecord {
 export type ImportChunk =
   | { kind: 'start'; key: string; options: ImportOptions; total: number; pages: number }
   | { kind: 'library'; library: Library }
-  | { kind: 'page'; page: PenpotPageMeta }
+  | { kind: 'page'; page: PenpotPageMeta; bounds?: { left: number; top: number; right: number; bottom: number } }
   | { kind: 'media'; entry: PenpotMediaEntry }
   | { kind: 'warnings'; warnings: ImportWarning[]; count: number }
   | { kind: 'layers'; pageId: string; records: LayerRecord[] }

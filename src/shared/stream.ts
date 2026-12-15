@@ -27,8 +27,9 @@ export async function streamArchive(archive: Archive, options: ImportOptions, se
   const warnings = new WarningCollector();
   const mains = new Map<string, string>(), targets = new Set<string>();
   const definitions = new Map<string, Location>();
-  const pages = files.flatMap(file => file.pages.map(page => ({ ...page, name: file.meta.name === page.name ? page.name : `${file.meta.name} / ${page.name}` })))
-    .slice((options.fromPage ?? 1) - 1, options.toPage);
+  const allPages = files.flatMap(file => file.pages.map(page => ({ ...page, name: file.meta.name === page.name ? page.name : `${file.meta.name} / ${page.name}` })));
+  const included = options.pageNumbers && new Set(options.pageNumbers);
+  const pages = included ? allPages.filter((_, index) => included.has(index + 1)) : allPages.slice((options.fromPage ?? 1) - 1, options.toPage);
   if (!pages.length) throw new Error('No pages in the selected range');
   const entries = pages.reduce((sum, p) => sum + archive.count(p.id), 0);
   let scanned = 0, last = 0, roots = 0, total = 0;
@@ -63,6 +64,7 @@ export async function streamArchive(archive: Archive, options: ImportOptions, se
   for (const page of pages) {
     pageName = page.name;
     const plan = new PagePlan(page, archive.count(page.id));
+    if (options.destination === 'sections') plan.bounds = { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity };
     await indexPage(plan, archive.scan(page.id, signal), mains, targets, warnings, tick);
     select(plan, Math.max(0, (options.fromRoot ?? 1) - 1 - roots), Math.max(0, (options.toRoot ?? Infinity) - roots));
     roots += plan.roots.length;
@@ -77,6 +79,7 @@ export async function streamArchive(archive: Archive, options: ImportOptions, se
     if (!root) { warnings.add(`No root for component "${a.name ?? a.id}"`); continue; }
     mains.set(root.id, a.id);
     const plan = new PagePlan(selected[0].plan.page, shapes.length, objects);
+    plan.bounds = selected[0].plan.bounds;
     await indexPage(plan, (async function* () { yield shapes; })(), mains, targets, warnings, async () => tick(0));
     select(plan, 0, plan.roots.length);
   }
@@ -93,6 +96,10 @@ export async function streamArchive(archive: Archive, options: ImportOptions, se
   }
   signal.throwIfAborted();
   await send({ kind: 'start', key: archive.key, options, total, pages: selected.filter(s => !s.plan.embedded).length });
+  // Resolve page limits before mutating document-wide libraries or creating layers.
+  for (const { plan } of selected) if (!plan.embedded) {
+    await send({ kind: 'page', page: plan.page, bounds: Number.isFinite(plan.bounds?.left) ? plan.bounds : undefined });
+  }
   if (!options.skipLibraries) for (const file of files) {
     const library = libraryData(file);
     const ids = new Set<string>();
@@ -105,7 +112,6 @@ export async function streamArchive(archive: Archive, options: ImportOptions, se
   const early: Block[] = [], normal: Block[] = [];
   const owner = new Map<string, Block>();
   for (const { plan, start, end, firstRoot } of selected) {
-    if (!plan.embedded) await send({ kind: 'page', page: plan.page });
     let from = start;
     if (!options.skipLibraries && plan.main.size) {
       let root = firstRoot, block: Block | undefined;

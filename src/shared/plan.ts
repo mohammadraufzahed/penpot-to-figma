@@ -1,6 +1,7 @@
 import type { PenpotPageMeta, PenpotShape } from './penpot';
 import type { WarningCollector } from './convert/warnings';
 import { ROOT_FRAME_ID } from './parser';
+import { shapeGeometry } from './convert/transform';
 
 const kinds = ['frame', 'group', 'rect', 'image', 'circle', 'text', 'path', 'bool', 'instance', 'component'];
 
@@ -15,6 +16,7 @@ export class PagePlan {
   readonly kinds: Uint8Array;
   readonly refs = new Map<number, string>();
   readonly roots: number[] = [];
+  bounds?: { left: number; top: number; right: number; bottom: number };
   length = 0;
   constructor(readonly page: PenpotPageMeta, size: number, readonly embedded?: Record<string, PenpotShape>) {
     this.order = new Uint32Array(size);
@@ -32,6 +34,15 @@ export async function indexPage(plan: PagePlan, batches: AsyncIterable<PenpotSha
   for await (const batch of batches) {
     for (const s of batch) {
       const n = plan.ids.length;
+      if (plan.bounds && s.id !== ROOT_FRAME_ID) {
+        const { world: m, width, height } = shapeGeometry(s);
+        const ax = m.a * width, bx = m.c * height, ay = m.b * width, by = m.d * height;
+        const b = plan.bounds;
+        b.left = Math.min(b.left, m.e + Math.min(0, ax) + Math.min(0, bx));
+        b.right = Math.max(b.right, m.e + Math.max(0, ax) + Math.max(0, bx));
+        b.top = Math.min(b.top, m.f + Math.min(0, ay) + Math.min(0, by));
+        b.bottom = Math.max(b.bottom, m.f + Math.max(0, ay) + Math.max(0, by));
+      }
       if (s.id === ROOT_FRAME_ID && s.importError) warnings.add(s.importError, s);
       if (byId.has(s.id) || n >= plan.order.length) throw new Error(`Inconsistent shape index: ${s.id}`);
       byId.set(s.id, n);

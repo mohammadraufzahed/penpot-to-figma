@@ -26,6 +26,28 @@ const units: Record<string, string> = { layers: ' layers', index: ' entries', la
 let archiveWorker: Worker | undefined;
 let opening: AbortController | undefined;
 let chunkId = 0;
+let selectedFile: File | undefined;
+const sectionRetry = el('sectionRetry') as HTMLButtonElement;
+const sectionOption = document.querySelector<HTMLInputElement>('input[value="sections"]')!;
+let pageBoxes: HTMLInputElement[] = [];
+function destinationHint() {
+  const n = pageBoxes.filter(box => box.checked).length;
+  const separate = document.querySelector<HTMLInputElement>('input[value="pages"]')!.checked;
+  el('pageSummary').textContent = `${n} of ${pageBoxes.length} selected · Choose pages`;
+  importBtn.disabled = !archiveWorker || n === 0;
+  el('destinationHint').textContent = !n ? 'Select at least one page.' : separate
+    ? `Up to ${n} new Figma pages. Your plan’s page limit applies.`
+    : `${sectionOption.checked ? `Up to ${n} named sections.` : 'Source coordinates may overlap.'} No new Figma pages.`;
+}
+function selectPages(all?: boolean) {
+  fromPage.value = toPage.value = '';
+  toPage.min = '1';
+  if (all !== undefined) for (const box of pageBoxes) box.checked = all;
+  destinationHint();
+}
+el('pageList').onchange = () => selectPages();
+el('allPages').onclick = () => selectPages(true);
+el('noPages').onclick = () => selectPages(false);
 
 function state(label: string, tone = '') {
   const badge = el('state');
@@ -42,7 +64,7 @@ function setup(message: string, error = false): void {
   state(error ? 'Check file' : archiveWorker ? 'Ready' : 'Local only', error ? 'waiting' : '');
   options.hidden = false;
   el('dashboard').hidden = true;
-  importBtn.disabled = !archiveWorker;
+  importBtn.disabled = !archiveWorker || !pageBoxes.some(box => box.checked);
   status(message, error);
 }
 
@@ -54,6 +76,7 @@ function dashboard(preparing: boolean): void {
   el('dashboard').hidden = false;
   el('stats').hidden = el('timing').hidden = pauseBtn.hidden = preparing;
   backBtn.hidden = true;
+  sectionRetry.hidden = true;
   cancelBtn.hidden = cancelBtn.disabled = pauseBtn.disabled = false;
   pauseBtn.textContent = 'Pause';
   el('warnings').hidden = el('warningCount').hidden = true;
@@ -339,6 +362,7 @@ async function run(worker: Worker, settings: ImportOptions): Promise<void> {
   paused = undefined;
   el('phase').textContent = success ? 'Import complete' : cancelled ? 'Import cancelled' : 'Import failed';
   status(failure ?? result?.message ?? 'Import cancelled', !success && !cancelled);
+  sectionRetry.hidden = disconnected || !failure?.startsWith('Figma page limit:');
   if (disconnected) {
     progressBar.value = 0;
     el('percent').textContent = '';
@@ -358,8 +382,11 @@ async function run(worker: Worker, settings: ImportOptions): Promise<void> {
 options.onsubmit = event => {
   event.preventDefault();
   if (!archiveWorker || options.hidden) return;
+  const destination = (document.querySelector('input[name="destination"]:checked') as HTMLInputElement).value as 'pages' | 'sections' | 'current';
   void run(archiveWorker, {
-    createPages: input('optPages').checked,
+    destination,
+    pageNumbers: !fromPage.value && !toPage.value && pageBoxes.some(box => !box.checked)
+      ? pageBoxes.filter(box => box.checked).map(box => Number(box.value)) : undefined,
     skipLibraries: !input('optLibraries').checked,
     skipPrototype: !input('optPrototype').checked,
     resume: input('optResume').checked,
@@ -371,6 +398,25 @@ for (const [from, to] of [[fromPage, toPage], [fromRoot, toRoot]]) {
   from.oninput = () => { to.min = from.value || '1'; };
 }
 backBtn.onclick = () => setup('Ready to import');
+el('destinationMode').addEventListener('change', destinationHint);
+for (const field of [fromPage, toPage]) field.addEventListener('input', () => {
+  const first = fromPage.valueAsNumber || 1, last = toPage.valueAsNumber || pageBoxes.length;
+  pageBoxes.forEach((box, i) => { box.checked = i + 1 >= first && i + 1 <= last; });
+  destinationHint();
+});
+sectionRetry.onclick = async () => {
+  if (!selectedFile) return;
+  const fields = [fromPage, toPage, fromRoot, toRoot];
+  const values = fields.map(field => field.value);
+  const selection = pageBoxes.map(box => box.checked);
+  await handleFile(selectedFile);
+  if (!archiveWorker) return;
+  fields.forEach((field, i) => { field.value = values[i]; field.dispatchEvent(new Event('input')); });
+  pageBoxes.forEach((box, i) => { box.checked = selection[i]; });
+  sectionOption.checked = true;
+  destinationHint();
+  setup('Review the range, then select Import. Existing pages will not be deleted.');
+};
 
 dropzone.onclick = () => fileInput.click();
 fileInput.onchange = () => {
@@ -392,6 +438,7 @@ dropzone.ondrop = event => {
 
 async function handleFile(file: File): Promise<void> {
   if (dropzone.disabled) return;
+  selectedFile = file;
   opening?.abort();
   opening = new AbortController();
   const { signal } = opening;
@@ -401,6 +448,9 @@ async function handleFile(file: File): Promise<void> {
   el('fileName').title = el('fileName').textContent = file.name;
   el('fileInfo').textContent = size;
   el('change').textContent = 'Change';
+  sectionOption.checked = true;
+  pageBoxes = [];
+  el('pageChoice').hidden = true;
   for (const field of [fromPage, toPage, fromRoot, toRoot]) {
     field.value = '';
     field.min = '1';
@@ -416,7 +466,7 @@ async function handleFile(file: File): Promise<void> {
   try {
     const worker = new ArchiveWorker();
     signal.addEventListener('abort', () => worker.terminate(), { once: true });
-    const { pages, entries, components, media } = await new Promise<{ pages: number; entries: number; components: number; media: number }>((resolve, reject) => {
+    const { names, entries, components, media } = await new Promise<{ names: string[]; entries: number; components: number; media: number }>((resolve, reject) => {
       signal.addEventListener('abort', () => reject(new Error('Cancelled')), { once: true });
       worker.onerror = event => { worker.terminate(); reject(new Error(event.message || 'Background worker unavailable')); };
       worker.onmessage = ({ data }) => {
@@ -428,7 +478,21 @@ async function handleFile(file: File): Promise<void> {
     if (signal.aborted) return;
     worker.onmessage = worker.onerror = null;
     archiveWorker = worker;
+    const pages = names.length;
+    const list = el('pageList');
+    list.replaceChildren();
+    pageBoxes = names.map((name, i) => {
+      const label = document.createElement('label'), box = document.createElement('input');
+      box.type = 'checkbox';
+      box.checked = true;
+      box.value = String(i + 1);
+      label.append(box, `${i + 1}. ${name}`);
+      list.append(label);
+      return box;
+    });
+    el('pageChoice').hidden = false;
     fromPage.max = toPage.max = String(pages);
+    destinationHint();
     toPage.placeholder = String(pages);
     el('fileInfo').textContent = `${size} · ${format(pages)} ${pages === 1 ? 'page' : 'pages'} · ${format(entries)} ${entries === 1 ? 'entry' : 'entries'}`;
     setup(`Ready to import · ${format(components)} components · ${format(media)} media items`);

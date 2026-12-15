@@ -97,6 +97,12 @@ function installFigmaMock() {
     setCurrentPageAsync: async (page: MockNode) => {
       figmaMock.currentPage = page;
     },
+    createSection: () => {
+      const section = makeNode('SECTION');
+      section.resizeWithoutConstraints = section.resize;
+      figmaMock.currentPage.appendChild(section);
+      return section;
+    },
     createPage: () => {
       const page = makeNode('PAGE');
       page.loadAsync = async () => undefined;
@@ -157,7 +163,7 @@ describe('importDocument', () => {
     const { pages } = installFigmaMock();
     const doc = await parsePenpotFile(await buildFixture());
 
-    const result = await importDocument(doc, { createPages: true, skipLibraries: true, skipPrototype: true });
+    const result = await importDocument(doc, { destination: 'pages', skipLibraries: true, skipPrototype: true });
 
     expect(result.success).toBe(true);
     expect(result.stats.pages).toBe(1);
@@ -271,7 +277,7 @@ describe('importDocument', () => {
     file.colors.set('color-1', { id: 'color-1', name: 'Primary', color: '#3366ff' });
     file.typographies.set('typography-1', { id: 'typography-1', name: 'Body', fontFamily: 'Inter', fontSize: '16' });
 
-    const result = await importDocument(doc, { createPages: true, skipPrototype: true });
+    const result = await importDocument(doc, { destination: 'pages', skipPrototype: true });
 
     expect(result.success).toBe(true);
     expect(variablesCreated).toHaveLength(1);
@@ -314,10 +320,63 @@ describe('importDocument', () => {
     existing.name = 'existing';
     figma.currentPage.appendChild(existing);
     for (let pass = 0; pass < 2; pass++) {
-      const result = await importDocument(doc, { createPages: false });
+      const result = await importDocument(doc, { destination: 'current' });
       expect(result.stats.instances).toBe(1);
       expect(pages[0].children.map(n => n.name)).toEqual(['existing', 'copy', 'other', 'main']);
     }
+  });
+
+  it('places all eight pages in separate sections on Starter and recovers nonadjacent selections', async () => {
+    const { pages } = installFigmaMock();
+    const doc = await parsePenpotFile(await buildFixture());
+    const file = doc.files[0];
+    file.pages = [];
+    file.shapes.clear();
+    for (let i = 1; i <= 8; i++) {
+      const id = `p${i}`;
+      file.pages.push({ id, name: id });
+      file.shapes.set(id, new Map([[id, { id, type: 'frame', name: id, x: -400, y: -200, width: 120, height: 100,
+        interactions: i === 1 ? [{ eventType: 'click', actionType: 'navigate', destination: 'p8' }] : [] }]]));
+    }
+    const create = figma.createPage;
+    vi.spyOn(figma, 'createPage').mockImplementation(() => {
+      if (pages.length >= 3) throw new Error('The Starter plan only comes with 3 pages');
+      return create();
+    });
+    await expect(importDocument(doc, { destination: 'pages' })).rejects.toThrow('Figma page limit: 2 new pages created');
+    expect(pages).toHaveLength(3);
+    expect(pages.every(p => !p.children.length)).toBe(true);
+    const all = await importDocument(doc, { destination: 'sections' });
+    expect(all.stats).toMatchObject({ pages: 8, nodes: 8, failed: 0 });
+    expect(pages).toHaveLength(3);
+    const sections = pages[0].children;
+    expect(sections).toHaveLength(8);
+    expect(sections[0].children[0]).toMatchObject({ x: 64, y: 64 });
+    expect(sections[1].x).toBeGreaterThan(sections[0].x + Number(sections[0].width));
+    expect(JSON.stringify(sections[0].children[0].reactions)).toContain(sections[7].children[0].id);
+    for (const restored of [0, 3]) {
+      const result = await importDocument(doc, { destination: 'sections', pageNumbers: [1, 3, 8] });
+      expect(result.stats).toMatchObject({ pages: 3, nodes: 3, restored });
+      expect(sections.slice(8).map(s => s.children[0].name)).toEqual(['p1', 'p3', 'p8']);
+    }
+    await expect(importDocument(doc, { destination: 'sections', pageNumbers: [] })).rejects.toThrow('No pages');
+  });
+
+  it('keeps component definitions and instances inside their source sections', async () => {
+    const { pages } = installFigmaMock();
+    const doc = await parsePenpotFile(await buildFixture());
+    const file = doc.files[0], first = file.shapes.values().next().value!;
+    first.clear();
+    first.set('copy', { id: 'copy', type: 'frame', name: 'copy', componentId: 'card' });
+    file.pages.push({ id: 'lib', name: 'Library' });
+    file.shapes.set('lib', new Map([
+      ['other', { id: 'other', type: 'rect', name: 'other', x: 50 }],
+      ['main', { id: 'main', type: 'frame', name: 'main', componentId: 'card', mainInstance: true }]
+    ]));
+    const result = await importDocument(doc, { destination: 'sections' });
+    expect(result.stats.instances).toBe(1);
+    expect(pages[0].children.map(s => s.children.map(c => c.name))).toEqual([['copy'], ['other', 'main']]);
+    expect(pages[0].children[1].children.map(c => c.x)).toEqual([114, 64]);
   });
 
   it('reports final stages and leaves the last page open instead of reloading the first', async () => {
