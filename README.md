@@ -1,8 +1,8 @@
 <div align="center">
 
-# Penpot → Figma
+# Penpot Bridge
 
-**Bring a `.penpot` export into Figma as editable layers, not a screenshot.**
+**Move designs between Penpot and Figma. Keep them editable.**
 
 [![Latest release](https://img.shields.io/github/v/release/mohammadraufzahed/penpot-to-figma?label=Download&color=0969da)](https://github.com/mohammadraufzahed/penpot-to-figma/releases/latest)
 [![CI](https://github.com/mohammadraufzahed/penpot-to-figma/actions/workflows/ci.yml/badge.svg)](https://github.com/mohammadraufzahed/penpot-to-figma/actions/workflows/ci.yml)
@@ -18,12 +18,27 @@
 
 The plugin reads your export locally and creates objects in the open Figma document. It needs no Penpot credentials, API key or conversion service. Your destination document still follows Figma’s normal sharing and sync settings.
 
+## Bridge development preview
+
+The GitHub release badge points to the published version. Build this branch for the preview; keep your previous plugin folder for rollback. Existing quick imports do not generate thumbnails, inspect every font, or store synchronization metadata unless you request those features.
+
+| Workspace | When to use it |
+|---|---|
+| **Import** | Import whole pages as editable sections, or migrate only components, styles or tokens. |
+| **Browse** | Choose layers visually before creating anything in Figma. Apply the selection, then choose which dependencies to include. Required ancestor containers retain hierarchy without pulling in unselected siblings. |
+| **Inspect** | Review potential incompatibilities, choose replacement fonts, and resolve naming conflicts before import. |
+| **Export** | Use **Choose layers** to check individual layers on the current page. **Open** a frame or group to pick children. Checked parents include their entire subtree. **Refresh from Figma selection** replaces your picks. For a live canvas selection, use **Current Figma selection**. |
+| **Updates** | Enable tracking on the initial import, reopen a revised Penpot export, then review proposed changes. Tracking is opt-in. Keep a copy of the destination before applying changes. |
+| **Compare** | Compare a Figma render with a user-supplied source image. Use a Penpot-rendered reference, not the selection preview, to judge fidelity. |
+
+Use the window-size selector for a larger workspace. Diagnostics and warning navigation remain in the import result. For the optional Penpot-side interface see [`companion/`](companion/). Test exchange in a copy of the destination document: a parser round-trip is not a guarantee of matching native rendering. A Figma Community submission still requires an assigned plugin ID, creator account and native testing; this preview is not a marketplace release.
+
 ## Install
 
-1. Open the [latest release](https://github.com/mohammadraufzahed/penpot-to-figma/releases/latest). Under **Assets**, download `penpot-to-figma-<version>.zip`, **not** GitHub’s *Source code* archive.
+1. Open [Releases](https://github.com/mohammadraufzahed/penpot-to-figma/releases) and choose the Penpot Bridge prerelease. Under **Assets**, download `penpot-to-figma-<version>.zip`, **not** GitHub’s *Source code* archive.
 2. Extract the ZIP to a folder you’ll keep. Leave `manifest.json` next to `dist/`.
 3. In **Figma Desktop**, open a design file. Choose **Plugins → Development → Import plugin from manifest…** and select `manifest.json`.
-4. Run **Penpot Import**, choose a current `.penpot` export, then click **Import**. Review the imported pages and warnings before editing.
+4. Run **Penpot Bridge**. Choose **Import** for a `.penpot` archive or **Export → Choose layers** to export selected Figma layers.
 
 > **Upgrading from v0.2.0?** [Download the v0.3.1 plugin ZIP](https://github.com/mohammadraufzahed/penpot-to-figma/releases/download/v0.3.1/penpot-to-figma-0.3.1.zip) for the live dashboard, import ranges and checkpoint recovery.
 
@@ -39,6 +54,16 @@ The plugin reads your export locally and creates objects in the open Figma docum
 | Prototypes | Navigation, back, URLs, overlays and supported transitions | Targets must resolve inside the import. Test interactions after splitting a document. |
 
 **Supported input:** current ZIP/JSON `.penpot` exports, including ZIP64. Legacy v1 binary exports and individual archive entries over 256 MiB are unsupported. Figma’s image and document limits still apply.
+
+## Performance and diagnostics
+
+In v0.5.0, Performance mode skips known defaults on fresh primitives and combines compatible text ranges. It can clone repeated independent frames and groups within the same destination when the complete tree fits in a transfer batch. Names and positions may differ; styling and relative geometry must match. Layout, component and text subtrees use the regular importer. Recovery does not reuse clone templates.
+
+The Svelte dashboard’s **Import report** counts direct API accesses in the packaged sandbox. Reads and writes cover instrumented property accesses, not destructuring or optional chains. **Avoided** counts explicitly skipped assignments, not an estimate of everything saved by cloning. **Sync API time** excludes asynchronous waiting and rendering; it overlaps stage timings. Compare fresh runs on the same file rather than treating these counters as total Figma execution time.
+
+**Stable** is the default. **Performance mode** is experimental: it adjusts the amount of work between UI yields, throttles progress updates and saves intermediate checkpoints less often. Each completed batch still saves before acknowledgement. A forced shutdown can leave more uncheckpointed changes. Switch modes without changing the file, destination or selection to reuse saved work. Both modes import the same content.
+
+During layer creation, speed uses a rolling ten-second window. Layer ETA uses the remaining mix of text, SVG, component and other layers; it excludes finalization. The final dashboard speed averages the layer stage. **Import report** includes overall active time and speed, counts and selected timings. Download the JSON to compare runs; it excludes names, warning text and design content. Timings are approximate, not a breakdown of every second. Compare fresh imports in separate blank documents, not a fresh run against a resumed run.
 
 ## Large files and recovery
 
@@ -64,16 +89,17 @@ Use Node.js 22 and npm, as in [CI](.github/workflows/ci.yml).
 git clone https://github.com/mohammadraufzahed/penpot-to-figma.git
 cd penpot-to-figma
 npm ci
+npm ci --prefix companion
 npm run build
 npm run verify:dist
 ```
 
-Import the repository’s `manifest.json` in Figma Desktop. Rebuild after changing the code.
+Import the top-level `manifest.json` in Figma Desktop. For Penpot, serve the **contents of `companion/dist/`** together over HTTPS with cross-origin access and install its `manifest.json` URL in Penpot’s plugin manager. For local development, `npm --prefix companion run serve` serves `http://127.0.0.1:4173/manifest.json`. Rebuild after changing the code.
 
 <details>
 <summary><strong>Architecture, tests and release workflow</strong></summary>
 
-- [UI](src/ui/) reads archive windows, converts media when necessary and shows progress. Only one batch is outstanding at a time.
+- [UI](src/ui/) prepares the next layer batch while Figma applies the current one. Only one batch is outstanding at a time. Large checkpoints and update records are split across entries to stay within Figma’s 100 kB limit.
 - [Shared code](src/shared/) indexes hierarchy and dependencies, converts Penpot values and streams up to 128 layers or about 1 MiB of source JSON per batch, except for larger individual entries.
 - [Figma sandbox](src/sandbox/) builds definitions before copies, applies overrides, checkpoints created IDs, finishes layouts and links prototype targets.
 
@@ -85,7 +111,7 @@ PENPOT_STRESS=1 npm test -- tests/scale.test.ts
 
 The optional scale test imports 500,000 rectangles on one page and across 20 pages using ZIP64 archives and a simulated host. It tests the pipeline, **not native Figma capacity or rendering speed**. Archive indexes and editable nodes still use memory proportional to the document.
 
-[CI](.github/workflows/ci.yml) checks types, runs the standard tests, builds and verifies the plugin. The [release workflow](.github/workflows/release.yml) packages `manifest.json` and `dist/` for version tags.
+[CI](.github/workflows/ci.yml) checks types, tests, builds and verifies both plugins. The [release workflow](.github/workflows/release.yml) includes both plugin directories for matching version tags.
 
 </details>
 

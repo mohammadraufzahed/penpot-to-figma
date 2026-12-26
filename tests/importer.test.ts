@@ -32,9 +32,10 @@ function installFigmaMock() {
       children: [],
       x: 0,
       y: 0,
-      fills: [], strokes: [], constraints: {}, relativeTransform: [], reactions: [], blendMode: 'NORMAL',
+      fills: [], strokes: [], effects: [], constraints: {}, relativeTransform: [], reactions: [], blendMode: 'NORMAL',
       setGridChildPosition(row: number, column: number) { node.cell = [row, column]; },
       setReactionsAsync: async (reactions: Reaction[]) => { node.reactions = reactions; },
+      setStrokeStyleIdAsync: async (id: string) => { node.strokeStyleId = id; },
       appendChild(child: MockNode) {
         if (child.parent === this) this.children.splice(this.children.indexOf(child), 1);
         child.parent = this;
@@ -65,6 +66,15 @@ function installFigmaMock() {
       node.setRangeFills = () => undefined;
     }
 
+    if (type === 'FRAME') node.clone = () => {
+      const copy = (source: MockNode): MockNode => {
+        const result = makeNode(source.type);
+        for (const key of ['name', 'x', 'y', 'width', 'height', 'fills', 'opacity', 'locked', 'visible']) result[key] = structuredClone(source[key]);
+        for (const child of source.children) result.appendChild(copy(child));
+        return result;
+      };
+      return copy(node);
+    };
     if (type === 'COMPONENT') {
       node.createInstance = () => {
         function clone(source: MockNode): MockNode {
@@ -91,7 +101,10 @@ function installFigmaMock() {
 
   const data = new Map<string, string>();
   const figmaMock = {
-    root: { getPluginData: (key: string) => data.get(key) ?? '', setPluginData: (key: string, value: string) => data.set(key, value) },
+    root: { getPluginData: (key: string) => data.get(key) ?? '', setPluginData(key: string, value: string) {
+      if (Buffer.byteLength('penpot-import' + key + value) > 100_000) throw Error('Plugin data exceeds 100 kB');
+      data.set(key, value);
+    } },
     base64Decode: (value: string) => Buffer.from(value, 'base64'),
     currentPage: initialPage,
     setCurrentPageAsync: async (page: MockNode) => {
@@ -122,7 +135,7 @@ function installFigmaMock() {
     getLocalPaintStylesAsync: async () => paintStyles,
     getLocalTextStylesAsync: async () => textStyles,
     createPaintStyle: () => {
-      const style: Record<string, unknown> = { name: '', paints: [] };
+      const style: Record<string, unknown> = { id: `paint-${paintStyles.length}`, name: '', paints: [] };
       paintStyles.push(style);
       return style;
     },
@@ -169,9 +182,34 @@ describe('importDocument', () => {
     expect(result.stats.pages).toBe(1);
     expect(result.stats.nodes).toBe(2);
     expect(result.stats.textNodes).toBe(1);
-    expect(result.message).toContain('across 1 pages');
+    expect(result.message).toMatch(/across 1 page\b/);
     expect(pages).toHaveLength(2);
     expect(pages[1]!.children.map(n => n.name)).toEqual(['Rect', 'Text']);
+  });
+
+  it.each([false, true])('links selected stroke styles without importing siblings (performance: %s)', async performanceMode => {
+    const { pages } = installFigmaMock();
+    const doc = await parsePenpotFile(await buildFixture());
+    const file = doc.files[0];
+    const rect = [...file.shapes.get(file.pages[0].id)!.values()].find(s => s.type === 'rect')!;
+    rect.strokes = [{ strokeColorRefId: 'border', strokeColor: '#3366ff', strokeWidth: 2 }];
+    file.colors.set('border', { id: 'border', name: 'Border', color: '#3366ff' });
+    const result = await importDocument(doc, { destination: 'pages', selection: { 1: [rect.id] }, performanceMode });
+    expect(result.stats.nodes).toBe(1);
+    expect(pages[1].children[0].strokeStyleId).toBe('paint-0');
+  });
+
+  it('retains simultaneous native layer and background blur', async () => {
+    const { pages } = installFigmaMock();
+    const doc = await parsePenpotFile(await buildFixture());
+    const file = doc.files[0];
+    const rect = [...file.shapes.get(file.pages[0].id)!.values()].find(s => s.type === 'rect')!;
+    rect.blur = { value: 4 };
+    rect.backgroundBlur = { value: 12 };
+    await importDocument(doc, { destination: 'pages' });
+    expect(pages[1].children[0].effects).toMatchObject([
+      { type: 'LAYER_BLUR', radius: 4 }, { type: 'BACKGROUND_BLUR', radius: 12 }
+    ]);
   });
 
   it('keeps every page, hidden parent-only descendants, sibling roots and cyclic orphans', async () => {
@@ -286,17 +324,30 @@ describe('importDocument', () => {
     expect(textStyles[0]?.name).toBe('Body');
   });
 
-  it('cancels during a deep subtree and resumes without duplicating committed nodes', async () => {
+  it('resumes large Unicode checkpoint identities without mixing selections', async () => {
+    installFigmaMock();
+    const archive = memoryArchive(await parsePenpotFile(await buildFixture()));
+    archive.key = 'طرح'.repeat(20000);
+    const first = await runArchive(archive, {});
+    expect(first.stats.nodes).toBeGreaterThan(0);
+    expect((await runArchive(archive, {})).stats.restored).toBe(first.stats.nodes);
+    archive.key += '2';
+    expect((await runArchive(archive, {})).stats.restored).toBe(0);
+  });
+
+  it.each([false, true])('recovers a cancelled deep subtree across modes (performance: %s)', async performanceMode => {
     const { pages } = installFigmaMock();
     const doc = await parsePenpotFile(await buildFixture());
     const shapes = doc.files[0].shapes.values().next().value!;
     shapes.clear();
     for (let i = 0; i < 2048; i++) shapes.set(String(i), { id: String(i), type: 'group', name: String(i), parentId: i ? String(i - 1) : ROOT_FRAME_ID });
-    await expect(runArchive(memoryArchive(doc), {}, (chunk, session) => {
+    await expect(runArchive(memoryArchive(doc), { performanceMode }, (chunk, session) => {
       if (chunk.kind === 'layers') session.control('cancel');
     })).rejects.toThrow('Cancelled');
-    const result = await importDocument(doc, {});
+    const result = await importDocument(doc, { performanceMode: !performanceMode });
     expect(result.stats).toMatchObject({ restored: 128, nodes: 2048 });
+    expect(result.profile?.completed[0]).toBe(2048);
+    expect(result.profile?.checkpointWrites).toBeGreaterThanOrEqual(15);
     expect(pages).toHaveLength(2);
     expect(pages[1].children).toHaveLength(1);
     let node = pages[1].children[0];
@@ -360,6 +411,60 @@ describe('importDocument', () => {
       expect(sections.slice(8).map(s => s.children[0].name)).toEqual(['p1', 'p3', 'p8']);
     }
     await expect(importDocument(doc, { destination: 'sections', pageNumbers: [] })).rejects.toThrow('No pages');
+  });
+
+  it.each([false, true])('keeps nested names, styles, target IDs and recovery with cloning %s', async performanceMode => {
+    const { pages } = installFigmaMock();
+    const create = vi.spyOn(figma, 'createRectangle');
+    const doc = await parsePenpotFile(await buildFixture());
+    const shapes = doc.files[0].shapes.values().next().value!;
+    shapes.clear();
+    for (let i = 0; i < 3; i++) {
+      const x = i * 200;
+      shapes.set(`card${i}`, { id: `card${i}`, type: 'frame', name: `Card ${i}`, x, width: 150, height: 80 });
+      shapes.set(`box${i}`, { id: `box${i}`, name: 'Box', type: 'group', parentId: `card${i}`, x: x + 10, width: 80, height: 40 });
+      shapes.set(`icon${i}`, { id: `icon${i}`, type: 'rect', name: `Icon ${i}`, x: x + 15, parentId: `box${i}`,
+        width: 20, height: 20, opacity: 1, fills: [{ fillColor: i === 2 ? '#0000ff' : '#ff0000' }],
+        interactions: i === 1 ? [{ eventType: 'click', actionType: 'navigate', destination: 'card1' }] : [] });
+    }
+    const result = await importDocument(doc, { performanceMode, destination: 'sections' });
+    expect(result.stats).toMatchObject({ nodes: 9, failed: 0 });
+    expect(create).toHaveBeenCalledTimes(performanceMode ? 2 : 3);
+    const cards = pages[0].children[0].children;
+    expect(cards.map(c => [c.name, c.x])).toEqual([['Card 0', 64], ['Card 1', 264], ['Card 2', 464]]);
+    const icons = cards.map(c => c.children[0].children[0]);
+    expect(icons[1]).toMatchObject({ name: 'Icon 1', x: 5, fills: icons[0].fills });
+    expect(icons[2].fills).not.toEqual(icons[0].fills);
+    expect(JSON.stringify(icons[1].reactions)).toContain(cards[1].id);
+    expect((await importDocument(doc, { performanceMode: !performanceMode, destination: 'sections' })).stats.restored).toBe(9);
+    expect(cards).toHaveLength(3);
+  });
+
+  it('removes a malformed clone before rebuilding its subtree', async () => {
+    const { pages } = installFigmaMock();
+    const create = figma.createFrame;
+    const remove = vi.fn();
+    vi.spyOn(figma, 'createFrame').mockImplementationOnce(() => {
+      const node = create();
+      node.clone = () => {
+        const empty = create();
+        const discard = empty.remove.bind(empty);
+        empty.remove = () => { remove(); discard(); };
+        return empty;
+      };
+      return node;
+    });
+    const doc = await parsePenpotFile(await buildFixture());
+    const shapes = doc.files[0].shapes.values().next().value!;
+    shapes.clear();
+    for (const id of ['one', 'two']) {
+      shapes.set(id, { id, name: id, type: 'frame' });
+      shapes.set(id + 'r', { id: id + 'r', type: 'rect', name: id, parentId: id });
+    }
+    const result = await importDocument(doc, { performanceMode: true });
+    expect(result.success).toBe(true);
+    expect(remove).toHaveBeenCalledOnce();
+    expect(pages[1].children.map(n => n.children[0].name)).toEqual(['one', 'two']);
   });
 
   it('keeps component definitions and instances inside their source sections', async () => {

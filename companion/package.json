@@ -1,0 +1,14 @@
+{
+  "name": "penpot-bridge-companion",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild plugin.ts ui.ts --bundle --format=iife --target=es2020 --outdir=dist && cp manifest.json index.html icon.svg dist/",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run --root .. companion/",
+    "serve": "esbuild --servedir=dist --serve=127.0.0.1:4173 --cors=\"*\""
+  },
+  "devDependencies": {
+    "@penpot/plugin-types": "1.7.0"
+  }
+}

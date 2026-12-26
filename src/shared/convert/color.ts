@@ -10,20 +10,20 @@ export interface Rgba {
 /** Parse #RGB, #RRGGBB or #RRGGBBAA into 0..1 RGBA. Returns null on failure. */
 export function parseHexColor(input: string | undefined | null): Rgba | null {
   if (!input) return null;
-  let hex = input.trim().replace(/^#/, '');
+  let hex = input.trim().replace(/^#/, "");
   if (hex.length === 3) {
     hex = hex
-      .split('')
-      .map(ch => ch + ch)
-      .join('');
+      .split("")
+      .map((ch) => ch + ch)
+      .join("");
   }
   if (hex.length === 4) {
     hex = hex
-      .split('')
-      .map(ch => ch + ch)
-      .join('');
+      .split("")
+      .map((ch) => ch + ch)
+      .join("");
   }
-  if (hex.length === 6) hex += 'ff';
+  if (hex.length === 6) hex += "ff";
   if (hex.length !== 8) return null;
   const r = parseInt(hex.slice(0, 2), 16);
   const g = parseInt(hex.slice(2, 4), 16);
@@ -34,22 +34,36 @@ export function parseHexColor(input: string | undefined | null): Rgba | null {
 }
 
 export function rgbToHex(r: number, g: number, b: number): string {
-  const to = (v: number) => Math.round(Math.min(255, Math.max(0, v)) ).toString(16).padStart(2, '0');
+  const to = (v: number) =>
+    Math.round(Math.min(255, Math.max(0, v)))
+      .toString(16)
+      .padStart(2, "0");
   return `#${to(r * 255)}${to(g * 255)}${to(b * 255)}`;
 }
 
-export function rgbaToFigma(color: Rgba, opacity = 1): { r: number; g: number; b: number } {
+export function rgbaToFigma(
+  color: Rgba,
+  opacity = 1,
+): { r: number; g: number; b: number } {
   void opacity;
   return { r: color.r, g: color.g, b: color.b };
 }
 
 /** Parse a Penpot color value that may be a hex string or a Color object. */
-export function penpotColorValue(color: unknown): { hex?: string; opacity?: number } {
-  if (typeof color === 'string') return { hex: color };
-  if (color && typeof color === 'object') {
+export function penpotColorValue(color: unknown): {
+  hex?: string;
+  opacity?: number;
+} {
+  if (typeof color === "string") return { hex: color };
+  if (color && typeof color === "object") {
     const o = color as Record<string, unknown>;
-    const hex = typeof o.color === 'string' ? o.color : typeof o.value === 'string' ? o.value : undefined;
-    const opacity = typeof o.opacity === 'number' ? o.opacity : undefined;
+    const hex =
+      typeof o.color === "string"
+        ? o.color
+        : typeof o.value === "string"
+          ? o.value
+          : undefined;
+    const opacity = typeof o.opacity === "number" ? o.opacity : undefined;
     return { hex, opacity };
   }
   return {};

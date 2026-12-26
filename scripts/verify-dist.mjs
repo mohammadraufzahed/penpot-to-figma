@@ -3,23 +3,21 @@
  * Verifies that the built plugin artifacts exist and that manifest.json
  * points at files that were actually produced by the build.
  */
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 
 const manifest = JSON.parse(readFileSync('manifest.json', 'utf8'));
 
-const required = [manifest.main, manifest.ui].filter(Boolean);
-if (required.length === 0) {
-  console.error('manifest.json has no main/ui entries');
-  process.exit(1);
-}
+const companion = JSON.parse(readFileSync('companion/dist/manifest.json', 'utf8'));
+const required = [manifest.main, manifest.ui, ...[companion.code, companion.icon, 'index.html', 'ui.js'].map(name => `companion/dist/${name}`)];
 
 let failed = false;
 for (const entry of required) {
-  if (!existsSync(entry)) {
+  const size = entry && existsSync(entry) && statSync(entry).size;
+  if (!size) {
     console.error(`Missing build artifact referenced by manifest: ${entry}`);
     failed = true;
   } else {
-    console.log(`OK: ${entry} (${readFileSync(entry, 'utf8').length} bytes)`);
+    console.log(`OK: ${entry} (${size} bytes)`);
   }
 }
 

@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+    />
+    <title>Penpot Bridge</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        font:
+          14px/1.42 system-ui,
+          sans-serif;
+        --accent: #096953;
+        --muted: #526260;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --accent: #82edd4;
+          --muted: #b5c7c5;
+        }
+      }
+      body {
+        margin: 18px;
+      }
+      h1,
+      h2 {
+        font-size: 15px;
+        margin: 0 0 8px;
+      }
+      p {
+        margin: 8px 0;
+        font-size: 13px;
+        color: var(--muted);
+      }
+      section {
+        border-top: 1px solid #8886;
+        margin-top: 16px;
+        padding-top: 14px;
+      }
+      button,
+      select,
+      input {
+        box-sizing: border-box;
+        width: 100%;
+        font: inherit;
+      }
+      button,
+      select,
+      ::file-selector-button {
+        padding: 8px 12px;
+        border: 1px solid #8889;
+        border-radius: 7px;
+        cursor: pointer;
+      }
+      button {
+        color: Canvas;
+        background: var(--accent);
+        font-weight: 600;
+        border: none;
+      }
+      :disabled {
+        cursor: default;
+        opacity: 0.55;
+      }
+      input,
+      select {
+        margin-bottom: 8px;
+      }
+      label {
+        display: block;
+        font-size: 13px;
+        margin-bottom: 4px;
+      }
+      #cancel {
+        background: transparent;
+        color: CanvasText;
+        border: 1px solid #8889;
+      }
+      #status {
+        color: CanvasText;
+        white-space: pre-line;
+        overflow-wrap: anywhere;
+      }
+      #status.error {
+        color: light-dark(#a32c16, #ffad9e);
+      }
+      a {
+        color: var(--accent);
+      }
+    </style>
+    <script defer src="ui.js"></script>
+  </head>
+  <body>
+    <h1>Export selection</h1>
+    <button id="export">Save selection as .penpot</button>
+    <a id="download" hidden>Download again</a>
+    <section>
+      <h2>Import a page</h2>
+      <label for="file">Local .penpot archive · up to 64 MiB</label>
+      <input type="file" accept=".penpot,.zip" id="file" />
+      <label for="page">Source page</label>
+      <select id="page" disabled>
+        <option>Choose a file first</option>
+      </select>
+      <button id="import" disabled>Add layers to current page</button>
+      <p>
+        Creates new layers at the original coordinates. Existing layers may
+        overlap. Work in a copy.
+      </p>
+    </section>
+    <p id="status" role="status" aria-live="polite">
+      Ready. Up to 2,500 layers per transfer.
+    </p>
+    <button id="cancel" hidden>Stop after current batch</button>
+    <section>
+      <h2>Local conversion · beta</h2>
+      <p>
+        No conversion service. Images use your Penpot workspace. Flex and grid
+        layouts, shadows and blurs stay editable. Components become ordinary
+        layers. Fonts, spacing and transforms can vary. Links and tokens aren’t
+        transferred. Raw SVG is rasterized on export and skipped on import.
+      </p>
+    </section>
+  </body>
+</html>

@@ -8,6 +8,7 @@ export function memoryArchive(doc: PenpotDocument): Archive {
   const pages = new Map(doc.files.flatMap(f => [...f.shapes]));
   return {
     doc, imageCount: new Set(doc.media.values()).size, key: 'fixture', close: async () => undefined,
+    hasImage: id => doc.media.has(id),
     count: id => pages.get(id)?.size ?? 0,
     async *scan(id) {
       let chunk: PenpotShape[] = [];

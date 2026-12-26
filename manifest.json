@@ -1,9 +1,10 @@
 {
-  "name": "Penpot Import",
+  "name": "Penpot Bridge",
   "id": "penpot-import",
   "api": "1.0.0",
   "main": "dist/code.js",
   "ui": "dist/index.html",
   "editorType": ["figma"],
-  "documentAccess": "dynamic-page"
+  "documentAccess": "dynamic-page",
+  "networkAccess": { "allowedDomains": ["none"] }
 }

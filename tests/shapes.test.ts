@@ -33,6 +33,23 @@ const shape: PenpotShape = { id: 's', name: 'Layer', type: 'svg-raw', width: 80,
 afterEach(() => { vi.unstubAllGlobals(); });
 
 describe('shape fidelity', () => {
+  it('skips fresh defaults but explicitly resets inherited overrides in Performance mode', async () => {
+    const { warnings } = setup();
+    const parent = figma.createFrame();
+    const ctx = { warnings, performanceMode: true, native: { avoided: 0 }, resolveImage: () => null };
+    const rect: PenpotShape = { ...shape, type: 'rect', width: 100, height: 100, opacity: 1, r1: 8 };
+    const node = await createNodeForShape(rect, ctx, parent, shapeGeometry(rect), false) as RectangleNode;
+    expect(node.resize).not.toHaveBeenCalled();
+    expect(ctx.native.avoided).toBeGreaterThanOrEqual(3);
+    node.opacity = 0.5;
+    node.visible = false;
+    node.locked = true;
+    node.strokes = [{ type: 'SOLID', color: { r: 1, g: 0, b: 0 } }];
+    await createNodeForShape(rect, ctx, parent, shapeGeometry(rect), false, node);
+    expect(node).toMatchObject({ visible: true, locked: false, opacity: 1, strokes: [] });
+    expect(node.resize).toHaveBeenCalledWith(100, 100);
+  });
+
   it('keeps geometry, export scale and child sizing when flex padding is negative', async () => {
     const { create, warnings } = setup();
     const frame: PenpotShape = { ...shape, type: 'frame', x: 30, layout: 'flex', layoutFlexDir: 'row',

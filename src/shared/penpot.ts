@@ -11,22 +11,23 @@
  */
 
 export type Uuid = string;
+export const ROOT_FRAME_ID = "00000000-0000-0000-0000-000000000000";
 
 export type PenpotShapeType =
-  | 'frame'
-  | 'group'
-  | 'rect'
-  | 'circle'
-  | 'path'
-  | 'text'
-  | 'image'
-  | 'bool'
-  | 'svg-raw'
-  | 'component'
-  | 'instance';
+  | "frame"
+  | "group"
+  | "rect"
+  | "circle"
+  | "path"
+  | "text"
+  | "image"
+  | "bool"
+  | "svg-raw"
+  | "component"
+  | "instance";
 
 export interface PenpotManifest {
-  type: 'penpot/export-files';
+  type: "penpot/export-files";
   version: number;
   generatedBy?: string;
   refer?: string;
@@ -59,7 +60,7 @@ export interface PenpotPageMeta {
 }
 
 export interface PenpotGradient {
-  type: 'linear' | 'radial';
+  type: "linear" | "radial";
   startX: number;
   startY: number;
   endX: number;
@@ -86,16 +87,17 @@ export interface PenpotFill {
   fillColorRefId?: Uuid;
 }
 
-export type PenpotStrokeStyle = 'solid' | 'dotted' | 'dashed' | 'mixed' | 'none' | 'svg';
-export type PenpotStrokeAlignment = 'center' | 'inner' | 'outer';
+export type PenpotStrokeStyle =
+  "solid" | "dotted" | "dashed" | "mixed" | "none" | "svg";
+export type PenpotStrokeAlignment = "center" | "inner" | "outer";
 export type PenpotStrokeCap =
-  | 'round'
-  | 'square'
-  | 'line-arrow'
-  | 'triangle-arrow'
-  | 'square-marker'
-  | 'circle-marker'
-  | 'diamond-marker';
+  | "round"
+  | "square"
+  | "line-arrow"
+  | "triangle-arrow"
+  | "square-marker"
+  | "circle-marker"
+  | "diamond-marker";
 
 export interface PenpotStroke {
   strokeColor?: string;
@@ -129,7 +131,7 @@ export interface PenpotColor {
 
 export interface PenpotShadow {
   id?: Uuid | null;
-  style?: 'drop-shadow' | 'inner-shadow';
+  style?: "drop-shadow" | "inner-shadow";
   offsetX?: number;
   offsetY?: number;
   blur?: number;
@@ -140,7 +142,7 @@ export interface PenpotShadow {
 
 export interface PenpotBlur {
   id?: Uuid;
-  type?: 'layer-blur' | 'background-blur';
+  type?: "layer-blur" | "background-blur";
   value?: number;
   hidden?: boolean;
 }
@@ -159,7 +161,15 @@ export interface PenpotMatrix {
   f: number;
 }
 
-export type PenpotPathCommand = 'moveTo' | 'move-to' | 'lineTo' | 'line-to' | 'curveTo' | 'curve-to' | 'closePath' | 'close-path';
+export type PenpotPathCommand =
+  | "moveTo"
+  | "move-to"
+  | "lineTo"
+  | "line-to"
+  | "curveTo"
+  | "curve-to"
+  | "closePath"
+  | "close-path";
 
 export interface PenpotPathSegment {
   command: PenpotPathCommand;
@@ -178,35 +188,35 @@ export interface PenpotTextSpan {
   fontFamily?: string;
   fontSize?: string | number;
   fontWeight?: string | number;
-  fontStyle?: 'normal' | 'italic';
+  fontStyle?: "normal" | "italic";
   lineHeight?: string | number;
   letterSpacing?: string | number;
-  textAlign?: 'left' | 'right' | 'center' | 'justify';
+  textAlign?: "left" | "right" | "center" | "justify";
   textDecoration?: string;
   textTransform?: string;
   direction?: string;
-  textDirection?: 'ltr' | 'rtl' | 'auto';
+  textDirection?: "ltr" | "rtl" | "auto";
   fills?: PenpotFill[];
   typographyRefId?: Uuid;
   typographyRefFile?: Uuid;
 }
 
 export interface PenpotTextParagraph extends PenpotTextSpan {
-  type?: 'paragraph';
+  type?: "paragraph";
   children?: PenpotTextSpan[];
 }
 
 export interface PenpotTextContent {
-  type?: 'root';
-  verticalAlign?: 'top' | 'bottom' | 'center';
+  type?: "root";
+  verticalAlign?: "top" | "bottom" | "center";
   children?: Array<{
-    type?: 'paragraph-set' | 'paragraph-set';
+    type?: "paragraph-set" | "paragraph-set";
     children?: PenpotTextParagraph[];
   }>;
 }
 
 export interface PenpotGrid {
-  type?: 'column' | 'row' | 'square';
+  type?: "column" | "row" | "square";
   display?: boolean;
   params?: Record<string, unknown>;
 }
@@ -218,30 +228,30 @@ export interface PenpotExportSetting {
 }
 
 export type PenpotEventType =
-  | 'click'
-  | 'mouse-press'
-  | 'mouse-over'
-  | 'mouse-enter'
-  | 'mouse-leave'
-  | 'after-delay';
+  | "click"
+  | "mouse-press"
+  | "mouse-over"
+  | "mouse-enter"
+  | "mouse-leave"
+  | "after-delay";
 
 export interface PenpotAnimation {
-  animationType?: 'dissolve' | 'slide' | 'push';
+  animationType?: "dissolve" | "slide" | "push";
   duration?: number;
-  easing?: 'linear' | 'ease' | 'ease-in' | 'ease-out' | 'ease-in-out';
-  way?: 'in' | 'out';
-  direction?: 'right' | 'left' | 'up' | 'down';
+  easing?: "linear" | "ease" | "ease-in" | "ease-out" | "ease-in-out";
+  way?: "in" | "out";
+  direction?: "right" | "left" | "up" | "down";
   offsetEffect?: boolean;
 }
 
 export interface PenpotInteraction {
   actionType?:
-    | 'navigate'
-    | 'open-overlay'
-    | 'toggle-overlay'
-    | 'close-overlay'
-    | 'prev-screen'
-    | 'open-url';
+    | "navigate"
+    | "open-overlay"
+    | "toggle-overlay"
+    | "close-overlay"
+    | "prev-screen"
+    | "open-url";
   eventType?: PenpotEventType;
   delay?: number;
   destination?: Uuid;
@@ -261,7 +271,7 @@ export interface PenpotLayoutGap {
 }
 
 export interface PenpotTrack {
-  type: 'fixed' | 'flex' | 'auto' | 'percent';
+  type: "fixed" | "flex" | "auto" | "percent";
   value?: number;
 }
 
@@ -313,6 +323,7 @@ export interface PenpotShape {
   strokes?: PenpotStroke[];
   shadow?: PenpotShadow[];
   blur?: PenpotBlur;
+  backgroundBlur?: PenpotBlur;
   constraintsH?: string;
   constraintsV?: string;
   r1?: number;
@@ -332,49 +343,52 @@ export interface PenpotShape {
   pluginData?: Record<string, unknown>;
 
   // type-specific
-  content?: PenpotPathSegment[] | PenpotTextContent | string | Record<string, unknown>;
-  boolType?: 'union' | 'difference' | 'exclude' | 'intersection';
-  svgAttrs?: { fillRule?: 'evenodd' | 'nonzero' };
+  content?:
+    PenpotPathSegment[] | PenpotTextContent | string | Record<string, unknown>;
+  boolType?: "union" | "difference" | "exclude" | "intersection";
+  svgAttrs?: { fillRule?: "evenodd" | "nonzero" };
   metadata?: { width?: number; height?: number; mtype?: string; id?: Uuid };
   characters?: string;
+  fontFamily?: string;
   fontSize?: string | number;
   lineHeight?: string | number;
   letterSpacing?: string | number;
-  textAlign?: 'left' | 'right' | 'center' | 'justify';
-  growType?: 'auto-width' | 'auto-height' | 'fixed';
+  textAlign?: "left" | "right" | "center" | "justify";
+  growType?: "auto-width" | "auto-height" | "fixed";
   showContent?: boolean;
   hideInViewer?: boolean;
   mainInstanceId?: Uuid;
   mainInstancePage?: Uuid;
   variantId?: Uuid;
   variantName?: string;
+  variantProperties?: unknown;
   isVariantContainer?: boolean;
 
   // layout
-  layout?: 'flex' | 'grid';
+  layout?: "flex" | "grid";
   layoutFlexDir?: string;
   layoutGap?: PenpotLayoutGap;
-  layoutGapType?: 'simple' | 'multiple';
-  layoutWrapType?: 'wrap' | 'nowrap' | 'no-wrap';
-  layoutPaddingType?: 'simple' | 'multiple';
+  layoutGapType?: "simple" | "multiple";
+  layoutWrapType?: "wrap" | "nowrap" | "no-wrap";
+  layoutPaddingType?: "simple" | "multiple";
   layoutPadding?: PenpotLayoutPadding;
   layoutJustifyContent?: string;
   layoutJustifyItems?: string;
   layoutAlignContent?: string;
   layoutAlignItems?: string;
-  layoutGridDir?: 'row' | 'column';
+  layoutGridDir?: "row" | "column";
   layoutGridRows?: PenpotTrack[];
   layoutGridColumns?: PenpotTrack[];
   layoutGridCells?: Record<Uuid, PenpotCell>;
-  layoutItemMarginType?: 'simple' | 'multiple';
+  layoutItemMarginType?: "simple" | "multiple";
   layoutItemMargin?: { m1?: number; m2?: number; m3?: number; m4?: number };
   layoutItemMinH?: number;
   layoutItemMaxH?: number;
   layoutItemMinW?: number;
   layoutItemMaxW?: number;
-  layoutItemHSizing?: 'fill' | 'fix' | 'auto';
-  layoutItemVSizing?: 'fill' | 'fix' | 'auto';
-  layoutItemAlignSelf?: 'start' | 'end' | 'center' | 'stretch';
+  layoutItemHSizing?: "fill" | "fix" | "auto";
+  layoutItemVSizing?: "fill" | "fix" | "auto";
+  layoutItemAlignSelf?: "start" | "end" | "center" | "stretch";
   layoutItemAbsolute?: boolean;
   layoutItemZIndex?: number;
 }

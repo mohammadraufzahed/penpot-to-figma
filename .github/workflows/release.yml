@@ -27,7 +27,7 @@ jobs:
           cache: npm
 
       - name: Install dependencies
-        run: npm ci
+        run: npm ci && npm ci --prefix companion
 
       - name: Typecheck
         run: npm run typecheck
@@ -42,20 +42,18 @@ jobs:
         run: npm run verify:dist
 
       - name: Package plugin zip
+        env:
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          [ -z "$VERSION" ] && VERSION="${{ github.event.inputs.tag }}"
-          VERSION="${VERSION#v}"
-          mkdir -p release
-          cp manifest.json release/
-          cp -r dist release/
-          cd release
-          zip -r "../penpot-to-figma-${VERSION}.zip" .
-          cd ..
+          VERSION=$(node -p 'require("./package.json").version')
+          test "$TAG" = "v${VERSION}"
+          zip -r "penpot-to-figma-${VERSION}.zip" manifest.json dist companion/dist README.md
           echo "ZIP=penpot-to-figma-${VERSION}.zip" >> "$GITHUB_ENV"
 
       - name: Create GitHub release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ github.event.inputs.tag || github.ref_name }}
+          prerelease: ${{ contains(github.event.inputs.tag || github.ref_name, '-') }}
           files: ${{ env.ZIP }}
           generate_release_notes: true

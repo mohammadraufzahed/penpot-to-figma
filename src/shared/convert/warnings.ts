@@ -1,6 +1,7 @@
 export interface ImportWarning {
   shapeId?: string;
   shapeName?: string;
+  nodeId?: string;
   message: string;
 }
 
@@ -15,7 +16,12 @@ export class WarningCollector {
 
   add(message: string, shape?: { id?: string; name?: string }): void {
     this.count++;
-    if (this.warnings.length < 200) this.warnings.push({ message, shapeId: shape?.id, shapeName: shape?.name });
+    if (this.warnings.length < 200)
+      this.warnings.push({
+        message,
+        shapeId: shape?.id,
+        shapeName: shape?.name,
+      });
   }
 
   get size(): number {

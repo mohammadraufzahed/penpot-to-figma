@@ -13,6 +13,7 @@ function setup() {
     get fills() { return base; },
     set fills(value: Paint[]) { base = value; rangeColors.clear(); },
     resize: vi.fn(), setRangeFontName: vi.fn(), setRangeFontSize: vi.fn(), setRangeLineHeight: vi.fn(),
+    setRangeLetterSpacing: vi.fn(), setRangeTextCase: vi.fn(), setRangeTextDecoration: vi.fn(),
     setRangeFills(start: number, end: number, paints: Paint[]) {
       for (let i = start; i < end; i++) rangeColors.set(i, paints);
     }
@@ -46,6 +47,45 @@ describe('text import', () => {
     expect(node.setRangeLineHeight).toHaveBeenCalledWith(4, 5, { unit: 'AUTO' });
     expect(loadFontAsync).toHaveBeenCalledTimes(2);
     expect(ctx.warnings.warnings[0]?.message).toContain('Mixed paragraph alignment');
+  });
+
+  it.each([false, true])('preserves editable styles and paragraph gaps with Performance mode %s', async performanceMode => {
+    const { node, rangeColors, ctx } = setup();
+    const fill = vi.spyOn(node, 'setRangeFills');
+    const emphasis = { fontWeight: 700, fontSize: 18, textDecoration: 'underline', fills: [{ fillColor: '#f00' }] };
+    const text = await createTextNode({ ...shape, fontSize: 14, fills: [{ fillColor: '#00f' }],
+      content: { type: 'root', children: [{ children: [
+        { lineHeight: '125%', letterSpacing: '1px', children: [
+          { text: 'A', fills: [{ fillColor: '#0000ff' }] },
+          { text: '𝄞', ...emphasis },
+          { text: 'B', ...emphasis, lineHeight: 1.25, letterSpacing: 1, fills: [{ fillColor: '#ff0000' }] }
+        ] },
+        { lineHeight: '125%', letterSpacing: '1px', children: [
+          { text: 'C', ...emphasis }, { text: 'D', ...emphasis, fills: [{ fillColor: '#0f0' }] }
+        ] }
+      ] }] }
+    }, { ...ctx, performanceMode });
+    expect(text.characters).toBe('A𝄞B\nCD');
+    expect(node.fills[0]).toMatchObject({ color: { r: 0, b: 1 } });
+    expect(rangeColors.get(4)).toBeUndefined();
+    for (const i of [1, 2, 3, 5]) expect(rangeColors.get(i)?.[0]).toMatchObject({ color: { r: 1, g: 0 } });
+    expect(rangeColors.get(6)?.[0]).toMatchObject({ color: { r: 0, g: 1 } });
+    const ranges = performanceMode ? [[1, 4], [5, 6], [6, 7]] : [[1, 3], [3, 4], [5, 6], [6, 7]];
+    expect(node.setRangeFontName.mock.calls).toEqual(ranges.map(([a, b]) => [a, b, { family: 'Inter', style: 'Bold' }]));
+    expect(node.setRangeFontSize.mock.calls).toEqual(ranges.map(([a, b]) => [a, b, 18]));
+    expect(node.setRangeTextDecoration.mock.calls).toEqual(ranges.map(([a, b]) => [a, b, 'UNDERLINE']));
+    expect(node.setRangeLineHeight).toHaveBeenCalledTimes(performanceMode ? 0 : 1);
+    expect(node.setRangeLetterSpacing).toHaveBeenCalledTimes(performanceMode ? 0 : 1);
+    expect(fill).toHaveBeenCalledTimes(performanceMode ? 3 : 5);
+  });
+
+  it('resets nondefault instance styles even in Performance mode', async () => {
+    const { node, ctx } = setup();
+    const existing = Object.assign(node, { textCase: 'UPPER', textDecoration: 'UNDERLINE',
+      textAlignHorizontal: 'RIGHT', textAlignVertical: 'BOTTOM', characters: 'Old' }) as unknown as TextNode;
+    await createTextNode({ ...shape, characters: '' }, { ...ctx, performanceMode: true }, existing);
+    expect(existing).toMatchObject({ textCase: 'ORIGINAL', textDecoration: 'NONE', textAlignHorizontal: 'LEFT',
+      textAlignVertical: 'TOP', characters: '' });
   });
 
   it('keeps text visible without fills and preserves width on an auto-height instance override', async () => {
@@ -95,6 +135,33 @@ describe('text import', () => {
     });
     expect(await resolveFont(family, 600, 'normal', ctx.warnings)).toEqual({ family, style: 'Bold' });
     expect(ctx.warnings.warnings[0]?.message).toContain('using IRANSansX Bold');
+  });
+
+  it('maps trimmed and implicit families consistently and uses the first strong letter for bidi', async () => {
+    const { ctx } = setup();
+    const options = { ...ctx, inspection: { fonts: { Inter: 'Default', Old: 'New' } } };
+    expect(await createTextNode({ ...shape, characters: '۱۲۳ – Français متن' }, options)).toMatchObject({
+      fontName: { family: 'Default' }, textAlignHorizontal: 'LEFT'
+    });
+    expect(await createTextNode({ ...shape, fontFamily: ' Old ', characters: '… ﺳﻼﻡ' }, options)).toMatchObject({
+      fontName: { family: 'New' }, textAlignHorizontal: 'RIGHT'
+    });
+  });
+
+  it('keeps typography and paint style links on noninitial UTF-16 ranges', async () => {
+    const { ctx, node } = setup();
+    const typography = vi.fn(), paint = vi.fn();
+    Object.assign(node, { setRangeTextStyleIdAsync: typography, setRangeFillStyleIdAsync: paint });
+    const content = { type: 'root', children: [{ children: [{ children: [
+      { text: '𝄞' }, { text: 'سلام', typographyRefId: 'body', fontSize: 24, fontWeight: 700,
+        fills: [{ fillColorRefId: 'ink', fillColor: '#111111' }] }
+    ] }] }] };
+    await createTextNode({ ...shape, content }, { ...ctx, performanceMode: true,
+      textStyles: new Map([['body', { id: 'localText' } as TextStyle]]), colorStyles: new Map([['ink', 'localInk']]) });
+    expect(typography).toHaveBeenCalledWith(2, 6, 'localText');
+    expect(paint).toHaveBeenCalledWith(2, 6, 'localInk');
+    expect(node.setRangeFontSize).not.toHaveBeenCalled();
+    expect(node.setRangeFontName).not.toHaveBeenCalled();
   });
 
   it('respects RTL while preserving source text and explicit alignment', async () => {

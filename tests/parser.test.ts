@@ -104,6 +104,24 @@ async function buildFixture(): Promise<ArrayBuffer> {
 }
 
 describe('openArchive', () => {
+  it('normalizes native flex children once per read without reversing grid children', async () => {
+    const zip = await JSZip.loadAsync(await buildFixture());
+    for (const layout of ['flex', 'grid']) {
+      zip.file(`files/${FILE_ID}/pages/${PAGE_ID}/${layout}.json`, JSON.stringify({
+        id: layout, type: 'frame', layout, shapes: [TEXT_ID, RECT_ID]
+      }));
+    }
+    const archive = await openArchive(await zip.generateAsync({type: 'uint8array'}));
+    try {
+      for (let i = 0; i < 2; i++) {
+        const [flex, grid] = await archive.read(PAGE_ID, ['flex', 'grid']);
+        expect(flex.shapes).toEqual([RECT_ID, TEXT_ID]);
+        expect(grid.shapes).toEqual([TEXT_ID, RECT_ID]);
+      }
+      expect(archive.hasImage?.(MEDIA_FILE_ID)).toBe(true);
+      expect(archive.hasImage?.('missing')).toBe(false);
+    } finally { await archive.close(); }
+  });
   it('indexes compressed Files without loading them whole and reads only ordered batches', async () => {
     const zip = await JSZip.loadAsync(await buildFixture());
     const base = `files/${FILE_ID}/pages/${PAGE_ID}`;

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createStyles, createVariables } from '../src/sandbox/libraries';
+import { bindDesignTokens, ComponentMigration, createStyles, createVariables, reuseComponent } from '../src/sandbox/libraries';
 import { planVariables } from '../src/shared/convert/tokens';
 import { WarningCollector } from '../src/shared/convert/warnings';
 import type { PenpotFileData } from '../src/shared/penpot';
@@ -53,6 +53,35 @@ describe('Penpot token libraries', () => {
     ]);
   });
 
+  it('links aliases to existing prefixed variables without overwriting local values', async () => {
+    const file = library();
+    file.tokens = { core: { 'space.base': { $value: 12 }, gap: { $value: '{space.base}' } } };
+    const base = { id: 'local', name: 'space/base', variableCollectionId: 'core', resolvedType: 'FLOAT' };
+    const write = vi.fn();
+    const create = vi.fn(() => ({ setValueForMode: write }));
+    vi.stubGlobal('figma', { variables: {
+      getLocalVariableCollectionsAsync: async () => [{ id: 'core', name: 'UI/core', defaultModeId: 'light' }],
+      getLocalVariablesAsync: async () => [base], createVariable: create,
+      createVariableAlias: (v: Variable) => ({ type: 'VARIABLE_ALIAS', id: v.id })
+    } });
+    const result = await createVariables(file, new WarningCollector(), { prefix: 'UI/' });
+    expect(result.get('core.space.base')).toBe(base);
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(write).toHaveBeenCalledWith('light', { type: 'VARIABLE_ALIAS', id: 'local' });
+  });
+
+  it('binds gap variables on the correct grid and vertical flex axes', async () => {
+    const setBoundVariable = vi.fn();
+    const node = { gridRowGap: 0, itemSpacing: 0, setBoundVariable } as unknown as FrameNode;
+    const variable = { id: 'gap' } as Variable;
+    for (const layout of ['grid', 'flex'] as const) {
+      await bindDesignTokens(node, { id: 'a', name: 'List', type: 'frame', layout,
+        layoutFlexDir: 'column', appliedTokens: { rowGap: 'spacing' } },
+        new Map([['spacing', variable]]), new Map(), new WarningCollector());
+    }
+    expect(setBoundVariable.mock.calls).toEqual([['gridRowGap', variable], ['itemSpacing', variable]]);
+  });
+
   it('creates editable forward aliases and warns instead of inserting zero for broken or cyclic references', async () => {
     const file = library();
     file.tokens = {
@@ -87,6 +116,15 @@ describe('Penpot token libraries', () => {
 });
 
 describe('library styles', () => {
+  it('can reuse image styles without decoding the missing source asset', async () => {
+    const file = library();
+    file.colors.set('img', { id: 'img', name: 'Photo', image: { id: 'missing' } });
+    const style = { name: 'Shared/Photo' };
+    vi.stubGlobal('figma', { getLocalPaintStylesAsync: async () => [style] });
+    const result = await createStyles(file, new WarningCollector(), undefined, { prefix: 'Shared/', reuseStyles: true });
+    expect(result.color.get('img')).toBe(style);
+  });
+
   it('indexes styles once and preserves paint transforms, transparency, image references and typography', async () => {
     const file = library();
     file.colors.set('a', { id: 'a', name: 'Brand', path: 'Palette', color: '#ff000080', opacity: 0.5 });
@@ -121,5 +159,35 @@ describe('library styles', () => {
     expect(warnings.warnings[0]?.message).toContain('Missing');
     expect(text.get('body')).toMatchObject({ fontName: { family: 'Inter', style: 'Bold Italic' }, lineHeight: { unit: 'PERCENT', value: 150 } });
     expect(text.get('label')?.letterSpacing).toEqual({ unit: 'PERCENT', value: 2 });
+  });
+});
+
+describe('component migration', () => {
+  it('rejects type changes between inspection and import even if the counts still match', async () => {
+    vi.stubGlobal('figma', { getNodeByIdAsync: async () => ({ type: 'COMPONENT', children: [{ type: 'VECTOR' }] }) });
+    const warnings = new WarningCollector();
+    expect(await reuseComponent('source', { components: { source: {
+      id: 'local', signature: '1,0', types: ['COMPONENT', 'TEXT']
+    } } }, warnings)).toBeUndefined();
+    expect(warnings.warnings[0]?.message).toContain('changed');
+  });
+
+  it('uses asset properties to group identically named variants and restores names on failure', async () => {
+    const parent = { id: 'p', type: 'FRAME', name: 'Button', appendChild: vi.fn() };
+    const migration = new ComponentMigration(new WarningCollector());
+    const nodes = ['On', 'Off'].map(value => {
+      const node = { name: 'Button', parent } as unknown as ComponentNode;
+      migration.record({ id: value, type: 'frame', name: 'Button', variantId: 'set',
+        variantProperties: [{ name: 'State', value }] }, node);
+      return node;
+    });
+    let names: string[] = [];
+    vi.stubGlobal('figma', { combineAsVariants(group: ComponentNode[]) {
+      names = group.map(n => n.name);
+      throw new Error('Cannot group');
+    } });
+    await migration.finish(async () => {});
+    expect(names).toEqual(['State=On', 'State=Off']);
+    expect(nodes.map(n => n.name)).toEqual(['Button', 'Button']);
   });
 });

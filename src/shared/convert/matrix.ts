@@ -18,7 +18,7 @@ export function multiply(m1: Mat3, m2: Mat3): Mat3 {
     c: m1.a * m2.c + m1.c * m2.d,
     d: m1.b * m2.c + m1.d * m2.d,
     e: m1.a * m2.e + m1.c * m2.f + m1.e,
-    f: m1.b * m2.e + m1.d * m2.f + m1.f
+    f: m1.b * m2.e + m1.d * m2.f + m1.f,
   };
 }
 
@@ -32,11 +32,15 @@ export function invert(m: Mat3): Mat3 | null {
     c: -m.c * inv,
     d: m.a * inv,
     e: (m.c * m.f - m.d * m.e) * inv,
-    f: (m.b * m.e - m.a * m.f) * inv
+    f: (m.b * m.e - m.a * m.f) * inv,
   };
 }
 
-export function applyToPoint(m: Mat3, x: number, y: number): { x: number; y: number } {
+export function applyToPoint(
+  m: Mat3,
+  x: number,
+  y: number,
+): { x: number; y: number } {
   return { x: m.a * x + m.c * y + m.e, y: m.b * x + m.d * y + m.f };
 }
 
@@ -72,7 +76,7 @@ export function parseMatrix(input: unknown): Mat3 {
     const [a, b, c, d, e, f] = input as number[];
     return { a, b, c, d, e, f };
   }
-  if (input && typeof input === 'object') {
+  if (input && typeof input === "object") {
     const o = input as Record<string, unknown>;
     const a = Number(o.a ?? 1);
     const b = Number(o.b ?? 0);
@@ -91,7 +95,15 @@ export function parseMatrix(input: unknown): Mat3 {
  * not a similarity transform (shear/perspective), in which case the caller
  * should use the raw matrix.
  */
-export function decomposeSimilarity(m: Mat3): { rotation: number; flipX: boolean; flipY: boolean; scaleX: number; scaleY: number } | null {
+export function decomposeSimilarity(
+  m: Mat3,
+): {
+  rotation: number;
+  flipX: boolean;
+  flipY: boolean;
+  scaleX: number;
+  scaleY: number;
+} | null {
   const { a, b, c, d } = m;
   // Columns are the images of the basis vectors.
   const scaleX = Math.hypot(a, b);
@@ -101,7 +113,8 @@ export function decomposeSimilarity(m: Mat3): { rotation: number; flipX: boolean
   const dot = (a * c + b * d) / (scaleX * scaleY);
   if (Math.abs(dot) > 1e-3) return null;
   const rotation = (Math.atan2(b, a) * 180) / Math.PI;
-  const flipX = a * d - b * c < 0 && Math.abs(scaleX - scaleY) < 1e-6 ? true : false;
+  const flipX =
+    a * d - b * c < 0 && Math.abs(scaleX - scaleY) < 1e-6 ? true : false;
   // Simpler: determinant sign tells us about flips.
   const det = a * d - b * c;
   return {
@@ -109,6 +122,6 @@ export function decomposeSimilarity(m: Mat3): { rotation: number; flipX: boolean
     flipX: det < 0,
     flipY: false,
     scaleX,
-    scaleY
+    scaleY,
   };
 }

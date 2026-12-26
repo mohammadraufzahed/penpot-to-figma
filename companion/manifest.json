@@ -1,0 +1,8 @@
+{
+  "name": "Penpot Bridge",
+  "description": "Save a selection as .penpot or bring an archive page into your workspace as editable layers. Local conversion.",
+  "version": 2,
+  "code": "plugin.js",
+  "icon": "icon.svg",
+  "permissions": ["content:read", "content:write", "allow:downloads"]
+}
